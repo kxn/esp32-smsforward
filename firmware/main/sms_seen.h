@@ -3,7 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SMS_SEEN_CAP 512
+#include "smsf_caps.h"
+
+#define SMS_SEEN_CAP SMSF_SMS_SEEN_CAP
 
 typedef struct {
     uint64_t hashes[SMS_SEEN_CAP];

@@ -5,9 +5,11 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "smsf_caps.h"
+
 #define SMS_ASSEMBLY_SLOTS 16
 #define SMS_ASSEMBLY_PARTS 255
-#define SMS_ASSEMBLY_MAX_BYTES 8192
+#define SMS_ASSEMBLY_MAX_BYTES SMSF_SMS_ASSEMBLY_MAX_BYTES
 
 typedef struct {
     char *text;

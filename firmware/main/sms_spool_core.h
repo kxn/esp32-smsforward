@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "smsf_caps.h"
+
 /* Pure, host-testable pending-delivery spool.
  *
  * Purpose: while Feishu/Wi-Fi is unreachable the device must not lose incoming
@@ -21,18 +23,18 @@
 #define SMS_SPOOL_KIND_CALL 1
 
 /* Must hold a fully assembled multipart SMS (SMS_ASSEMBLY_MAX_BYTES) plus the
- * notification header. */
-#define SMS_SPOOL_TEXT_MAX 8448
+ * notification header. The capacity is a Kconfig value (smsf_caps.h): the S3
+ * board holds the full length, the C3 board a smaller window. */
+#define SMS_SPOOL_TEXT_MAX SMSF_SPOOL_TEXT_MAX
 #define SMS_SPOOL_PEER_MAX 48
 #define SMS_SPOOL_ID_MAX 48
 /* How many events the spool holds while the upstream is unreachable.  Each slot
- * is a fixed SMS_SPOOL_TEXT_MAX text plus ids (~8.6 KB), so the store lives in
- * PSRAM: 256 slots cost ~2.1 MB of the 7.8 MB the chip has.  The bound is not
- * memory but the spill file: persist() rewrites the whole ring as one blob, and
- * the blob has to fit the 4 MB storage partition together with a copy of itself
- * during the write (~2.2 MB worst case here).  Raising it further needs a
- * bounded/delta spill format, not more PSRAM. */
-#define SMS_SPOOL_CAPACITY 256
+ * is a fixed SMS_SPOOL_TEXT_MAX text plus ids (~8.6 KB).  The capacity is a
+ * Kconfig value (smsf_caps.h): the S3 board keeps 256 slots in PSRAM (~2.1 MB),
+ * the C3 board keeps a small window in internal RAM.  The spill file rewrites
+ * the whole ring as one blob, so capacity is also bounded by the size of the
+ * "storage" partition holding the file plus its temporary copy. */
+#define SMS_SPOOL_CAPACITY SMSF_SPOOL_CAPACITY
 
 typedef struct {
     uint8_t kind;   /* SMS_SPOOL_KIND_* */

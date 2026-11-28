@@ -5,6 +5,7 @@
 #include "wap_mms.h"
 #include "wifi.h"
 #include "sms.h"
+#include "smsf_mem.h"
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -69,7 +70,7 @@ static void process(void *arg)
     if (attempted) {
         err = mms_fetch(j->modem, j->url, &body, &len);
         if (err == ESP_OK) {
-            wap_mms_retrieve_t *pdu = heap_caps_malloc(sizeof(*pdu), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            wap_mms_retrieve_t *pdu = smsf_big_alloc(sizeof(*pdu));
             if (!pdu) err = ESP_ERR_NO_MEM;
             else if (wap_mms_parse_retrieve_mutable(body, len, pdu) != WAP_MMS_OK) err = ESP_ERR_INVALID_RESPONSE;
             else err = forward_parts(j, pdu);
@@ -100,7 +101,7 @@ void mms_inbox_schedule(modem_t *m, const char *url, const char *parent,
     taskEXIT_CRITICAL(&s_mux);
     if (!start) return;
 
-    mms_job_t *j = heap_caps_calloc(1, sizeof(*j), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    mms_job_t *j = smsf_big_calloc(1, sizeof(*j));
     if (j) {
         j->modem = m;
         j->key = key;

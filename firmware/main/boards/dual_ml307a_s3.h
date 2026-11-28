@@ -10,6 +10,9 @@ static const modem_pin_t MODEM_PINS[MODEM_COUNT] = {
 };
 
 
+/* The S3 carrier board pulses the module reset line high and parks it low. */
+#define SMSF_MODEM_EN_IDLE_LEVEL 0
+
 /* LED */
 #define PIN_LED1 38
 #define PIN_LED2 15

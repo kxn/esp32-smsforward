@@ -1,4 +1,6 @@
 #include "console.h"
+#include "factory_reset.h"
+#include "smsf_caps.h"
 #include "firmware_update.h"
 #include "sms_spool.h"
 #include "pdu.h"
@@ -13,6 +15,7 @@
 #include "modem_timing.h"
 #include "power_policy.h"
 #include "sim_number_policy.h"
+#include "board.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -115,7 +118,10 @@ static void cmd_info(void)
     printf("heap int : %lu free / %lu total\n",
            (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned long)heap_caps_get_total_size(MALLOC_CAP_INTERNAL));
+#if CONFIG_SPIRAM
     printf("heap psram: %lu free\n", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#endif
+    printf("board    : %s (%s)\n", SMSF_BOARD_LAYOUT, SMSF_BOARD_VARIANT);
     printf("uptime   : %lu s\n", (unsigned long)(xTaskGetTickCount() / 1000));
     char power[96];
     power_policy_status(power, sizeof(power));
@@ -428,10 +434,18 @@ static void cmd_help(void)
            "wifi <ssid> <pass>        设置 Wi-Fi\n"
            "fset <app_id> <app_secret> 设置飞书应用\n"
            "r1 / r2         硬件复位模组\n"
+           "setup           把当前配置标记为配网完成（USB 配网）\n"
+           "factoryreset    下次启动擦除配置与存储\n"
            "reboot          重启设备（保留待补发缓存）\n"
-           "sms1 <num> <txt> 用模组1发短信（后续版本）\n"
+           "tasks           各任务剩余栈（排栈溢出）\n"
+           "pset <槽> <tx> <rx> <0|1>  手工指定引脚与 EN 空闲电平\n"
+           "powercycle <槽> [ms]      把该槽模组断电重启，默认 3000 ms\n"
+           "baud <槽> <rate>          改该槽串口波特率\n"
+           "raw <槽> <秒>             打印该槽收到的原始字节\n"
            "\n");
 }
+
+static void cmd_tasks(void);
 
 static void handle_line(char *line)
 {
@@ -477,6 +491,24 @@ static void handle_line(char *line)
         cmd_net();
     } else if (!strcmp(line, "mark")) {
         cmd_mark();
+    } else if (!strcmp(line, "factoryreset")) {
+        if (factory_reset_request() != ESP_OK) {
+            printf("\ncannot mark the factory reset\n");
+            return;
+        }
+        printf("\nfactory reset pending: reboot to erase configuration and storage\n");
+    } else if (!strcmp(line, "setup")) {
+        const app_cfg_t *c = cfg_get();
+        if (!c->app_id[0] || !c->app_secret[0]) {
+            printf("\nset the Feishu app first: fset <app_id> <app_secret>\n");
+            return;
+        }
+        if (!c->wifi_ssid[0]) printf("\nwarning: no Wi-Fi yet, forwarding stays offline\n");
+        if (cfg_commit_setup(c) != ESP_OK) {
+            printf("\ncannot persist the setup\n");
+            return;
+        }
+        printf("\nsetup stored; forwarding workers start now\n");
     } else if (!strcmp(line, "save")) {
         cfg_save();
         printf("\nsaved\n");
@@ -513,6 +545,52 @@ static void handle_line(char *line)
         cmd_pdudec(line + 7);
     } else if (!strncmp(line, "pdusub ", 7)) {
         cmd_pdusub(line + 7);
+    } else if (!strcmp(line, "tasks")) {
+        cmd_tasks();
+    } else if (!strncmp(line, "pset ", 5)) {
+        /* pset <1|2> <tx> <rx> <en idle level> - manual pin map, board bring-up */
+        int slot = 0, tx = -1, rx = -1, idle = 0;
+        if (sscanf(line + 5, "%d %d %d %d", &slot, &tx, &rx, &idle) == 4 &&
+            slot >= 1 && slot <= MODEM_COUNT && tx >= 0 && rx >= 0 && (idle == 0 || idle == 1)) {
+            modem_t *m = &s_modems[slot - 1];
+            modem_set_pins(m, tx, rx);
+            modem_power_cycle(m, idle);
+            printf("[M%d] pins TX=%d RX=%d, EN idle %d\n", slot, tx, rx, idle);
+        } else {
+            printf("usage: pset <1|2> <tx> <rx> <0|1>\n");
+        }
+    } else if (!strncmp(line, "powercycle ", 11)) {
+        /* powercycle <1|2> [ms] - hold the module's enable line off, then let it boot */
+        int slot = 0, hold = 3000;
+        int fields = sscanf(line + 11, "%d %d", &slot, &hold);
+        if (fields >= 1 && slot >= 1 && slot <= MODEM_COUNT && hold >= 100 && hold <= 20000) {
+            board_pin_probe_t probe = {0};
+            bool cached = board_pin_probe_load(&probe);
+            int idle = cached && (probe.valid_mask >> (slot - 1)) & 1
+                           ? (int)((probe.en_high_mask >> (slot - 1)) & 1)
+                           : (SMSF_MODEM_EN_IDLE_LEVEL != 0);
+            modem_hard_reset(&s_modems[slot - 1], idle, (uint32_t)hold);
+            printf("[M%d] enable held off for %d ms, idle level %d\n", slot, hold, idle);
+        } else {
+            printf("usage: powercycle <1|2> [hold_ms]\n");
+        }
+    } else if (!strncmp(line, "baud ", 5)) {
+        int slot = 0, rate = 0;
+        if (sscanf(line + 5, "%d %d", &slot, &rate) == 2 && slot >= 1 &&
+            slot <= MODEM_COUNT && rate >= 1200 && rate <= 921600) {
+            uart_set_baudrate(s_modems[slot - 1].uart, rate);
+            printf("[M%d] baud %d\n", slot, rate);
+        } else {
+            printf("usage: baud <1|2> <rate>\n");
+        }
+    } else if (!strncmp(line, "raw ", 4)) {
+        int slot = 0, secs = 0;
+        if (sscanf(line + 4, "%d %d", &slot, &secs) == 2 && slot >= 1 &&
+            slot <= MODEM_COUNT && secs > 0 && secs <= 30) {
+            modem_sniff(&s_modems[slot - 1], secs);
+        } else {
+            printf("usage: raw <1|2> <seconds>\n");
+        }
     } else if (!strcmp(line, "r1")) {
         (void)modem_reset_hw(&s_modems[0]);
     } else if (!strcmp(line, "r2")) {
@@ -520,6 +598,25 @@ static void handle_line(char *line)
     } else {
         printf("?\n");
     }
+}
+
+/* Per-task stack headroom, used to size the small-RAM build honestly instead of
+ * guessing. usStackHighWaterMark is the smallest free amount ever seen. */
+static void cmd_tasks(void)
+{
+    UBaseType_t count = uxTaskGetNumberOfTasks();
+    TaskStatus_t *arr = pvPortMalloc(count * sizeof(TaskStatus_t));
+    if (!arr) {
+        printf("no room for the task table\n");
+        return;
+    }
+    count = uxTaskGetSystemState(arr, count, NULL);
+    printf("%-16s %4s %8s %s\n", "task", "pri", "stack", "free");
+    for (UBaseType_t i = 0; i < count; i++)
+        printf("%-16s %4u %8s %u\n", arr[i].pcTaskName,
+               (unsigned)arr[i].uxCurrentPriority, "-",
+               (unsigned)(arr[i].usStackHighWaterMark * sizeof(StackType_t)));
+    vPortFree(arr);
 }
 
 static void console_task(void *arg)
@@ -558,12 +655,12 @@ void console_start(modem_t *modems)
 {
     s_modems = modems;
     usb_serial_jtag_driver_config_t cfg = {
-        .tx_buffer_size = 2048,
-        .rx_buffer_size = 2048,
+        .tx_buffer_size = SMSF_CONSOLE_TX_BUF,
+        .rx_buffer_size = SMSF_CONSOLE_RX_BUF,
     };
     esp_err_t err = usb_serial_jtag_driver_install(&cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "usb_serial_jtag_driver_install failed: %s", esp_err_to_name(err));
     }
-    xTaskCreate(console_task, "console", 16384, NULL, 5, NULL);
+    xTaskCreate(console_task, "console", SMSF_CONSOLE_TASK_STACK, NULL, 5, NULL);
 }

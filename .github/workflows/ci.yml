@@ -43,3 +43,29 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Console tests
         run: python tools/test_web.py
+  firmware-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32s3
+            sdkconfig: sdkconfig
+            builddir: build
+          - target: esp32c3
+            sdkconfig: sdkconfig.c3
+            builddir: build-c3
+    steps:
+      - uses: actions/checkout@v7
+      # Both boards are built from the same sources; the C3 is the tight one
+      # (4 MB flash, no PSRAM), so a size or Kconfig regression must fail here
+      # instead of only on hardware.
+      - name: Build ${{ matrix.target }}
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.2
+          target: ${{ matrix.target }}
+          path: firmware
+          command: >-
+            idf.py -B ${{ matrix.builddir }} -DSDKCONFIG=${{ matrix.sdkconfig }} build &&
+            python ../tools/pack_update.py ${{ matrix.builddir }}

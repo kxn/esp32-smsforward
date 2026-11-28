@@ -1,4 +1,5 @@
 #include "health.h"
+#include "smsf_caps.h"
 #include "board.h"
 #include "sms.h"
 #include "cfg.h"
@@ -128,6 +129,13 @@ static bool reset_modem(int slot, modem_reset_reason_t reason)
     return true;
 }
 
+static health_reprobe_fn s_reprobe;
+
+void health_set_reprobe(health_reprobe_fn fn)
+{
+    s_reprobe = fn;
+}
+
 static void probe_slot(int slot)
 {
     modem_t *m = &s_modems[slot];
@@ -214,11 +222,20 @@ static void probe_slot(int slot)
         }
     }
     int at_fail = st->at_fail_streak, sms_fail = st->sms_fail_streak;
+    uint8_t total_resets = st->resets;
     taskEXIT_CRITICAL(&s_status_mux);
 
     if (reset_at) {
         ESP_LOGE(TAG, "%s AT dead, hardware reset", modem_name(m));
-        if (!reset_modem(slot, MODEM_RESET_REASON_AT)) s_next_probe = now + PROBE_RETRY_MS;
+        bool reset_ok = reset_modem(slot, MODEM_RESET_REASON_AT);
+        if (!reset_ok) s_next_probe = now + PROBE_RETRY_MS;
+        /* A reset only helps if the pin map is right. After two failed resets,
+         * let the board layer probe the alternative UART/enable combinations. */
+        if (s_reprobe && total_resets >= 2) {
+            ESP_LOGW(TAG, "%s still silent after resets, re-probing the pin map",
+                     modem_name(m));
+            s_reprobe(slot);
+        }
     } else if (reset_sms) {
         ESP_LOGE(TAG, "%s SMS path stuck (AT alive), hardware reset", modem_name(m));
         if (!reset_modem(slot, MODEM_RESET_REASON_SMS)) s_next_probe = now + PROBE_RETRY_MS;
@@ -309,15 +326,15 @@ static void health_task(void *arg)
          * is connected but silent is exactly what the field outage looked like. */
         bool fs_ok = feishu_ws_connected() && feishu_ws_alive();
 
-        gpio_set_level(PIN_LED1, fs_ok ? 1 : (tick % 4 < 2));
+        board_led_set(PIN_LED1, fs_ok ? 1 : (tick % 4 < 2));
         if (s_blink_sms > 0) {
-            gpio_set_level(PIN_LED2, 1);
+            board_led_set(PIN_LED2, 1);
             s_blink_sms--;
         } else if (s_blink_err > 0) {
-            gpio_set_level(PIN_LED2, tick % 2);
+            board_led_set(PIN_LED2, tick % 2);
             s_blink_err--;
         } else {
-            gpio_set_level(PIN_LED2, 0);
+            board_led_set(PIN_LED2, 0);
         }
 
         /* Wake immediately for a manual probe/reset, otherwise 1 Hz heartbeat. */
@@ -339,7 +356,7 @@ void health_start(modem_t *modems)
         s_next_maint[i] = s_maint_hours
             ? now + (int64_t)s_maint_hours * 3600000 + i * MAINT_STAGGER_MS : 0;
     s_next_probe = now + 30000;
-    if (xTaskCreate(health_task, "health", 4096, NULL, 3, &s_health_task) != pdPASS) {
+    if (xTaskCreate(health_task, "health", SMSF_HEALTH_TASK_STACK, NULL, 3, &s_health_task) != pdPASS) {
         ESP_LOGE(TAG, "health task create failed");
         s_health_task = NULL;
     }

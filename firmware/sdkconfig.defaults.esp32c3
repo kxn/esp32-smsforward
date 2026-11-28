@@ -1,0 +1,73 @@
+# Dual ML307A carrier board with an ESP32-C3: 4 MB embedded flash, no PSRAM.
+# The 8 MB layout in partitions.csv does not fit, so this target uses the
+# smaller two-slot OTA layout from partitions_4mb.csv.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# 控制台只走 USB-Serial/JTAG（UART0/UART1 都留给模组）
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_NONE=n
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# 4 MB flash with two OTA slots plus the wear-levelled FAT for the spool.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_4mb.csv"
+
+# No PSRAM on this board: everything lives in the ~380 KB of internal DRAM, so
+# main/Kconfig defaults its caches to the small values for this target.
+
+# The full Espressif CA bundle costs ~68 KB of flash. This board has 4 MB of
+# flash with two OTA slots, so keep the commonly used roots only; every public
+# CA the Feishu skill endpoints chain to is in the common bundle.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=n
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+
+# NimBLE buffers default to values sized for boards with plenty of RAM: 24 ACL
+# buffers (24 x 255 B), 24 MSYS_2 blocks and 30 HCI event buffers cost about
+# 14 KB of heap for a link that only ever carries a few hundred bytes of JSON.
+# The provisioning link needs one connection, MTU 247 and no streaming, so the
+# transport is trimmed to what that actually uses.
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=6
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=12
+CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=8
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=4096
+
+# The Wi-Fi driver's default buffers are sized for a board with PSRAM: 10 static
+# RX buffers of 1600 B, 32 management buffers and 32-deep TCP/IP mailboxes are
+# ~35 KB of internal RAM for a link that only carries one TLS websocket plus the
+# odd HTTP request. Trim them to what a single-station link needs.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_MGMT_SBUF_NUM=6
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=8
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880
+CONFIG_LWIP_TCP_WND_DEFAULT=2880
+
+# TLS record buffers default to 16 KiB in each direction (~32 KiB per session).
+# 4 KiB is enough for the Feishu websocket and halves the handshake footprint;
+# the dynamic-buffer option releases the handshake buffers as soon as the
+# session is up.
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+
+# Same story for the lwIP and netif side: a single station link with one
+# websocket and the local web server does not need ten sockets or a 3 KiB
+# tcpip task.
+CONFIG_LWIP_MAX_SOCKETS=6
+CONFIG_LWIP_MAX_ACTIVE_TCP=6
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2560
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=6
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=6
+
+# The Wi-Fi driver keeps a few kilobytes of code in IRAM when these are on. On
+# the internal-RAM board the IRAM is better spent on the heap: the driver runs
+# slower from flash cache, which this workload (SMS/UDP) does not notice.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n

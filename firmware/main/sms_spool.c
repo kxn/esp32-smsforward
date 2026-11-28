@@ -1,7 +1,11 @@
 #include "sms_spool.h"
+#include "smsf_caps.h"
+
+#include "smsf_mem.h"
 
 #include <errno.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -28,7 +32,7 @@ static const char *TAG = "spool";
 #define SPOOL_TMP_PATH "/data/spool.tmp"
 /* The replay callback performs a full HTTPS request (TLS handshake included), so
  * this task needs as much stack as the SMS worker used to need for the same job. */
-#define SPOOL_TASK_STACK 12288
+#define SPOOL_TASK_STACK SMSF_SPOOL_TASK_STACK
 #define SPOOL_TASK_PRIO 3
 #define SPOOL_RETRY_MIN_MS (30 * 1000)
 #define SPOOL_RETRY_MAX_MS (5 * 60 * 1000)
@@ -63,9 +67,29 @@ static void store_unlock(void)
  * PSRAM first so the internal heap stays available for TLS and HTTP. */
 static void *spool_alloc(size_t len)
 {
-    void *p = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!p) p = malloc(len);
-    return p;
+    return smsf_big_alloc(len);
+}
+
+static bool load_persisted(void);
+
+/* The ring is only needed once an event actually has to be parked, so the buffer
+ * is allocated on first use: a board that never loses the upstream keeps the
+ * whole budget for TLS and HTTP. The caller must already hold the store lock
+ * (this is the only place that allocates the store, and load_persisted() is not
+ * allowed to take the lock itself). */
+
+static sms_spool_store_t *ensure_store_locked(void)
+{
+    if (s_store) return s_store;
+    sms_spool_store_t *st = smsf_big_alloc(sizeof(*st));
+    if (!st) {
+        ESP_LOGE(TAG, "cannot allocate the pending-delivery spool");
+        return NULL;
+    }
+    sms_spool_init(st);
+    s_store = st;
+    if (storage_ready()) load_persisted();
+    return s_store;
 }
 
 static size_t encode_pending(uint8_t **out)
@@ -238,13 +262,11 @@ static bool load_persisted(void)
     fclose(f);
     bool corrupt = false;
     unsigned restored = 0;
-    store_lock();
     restored = sms_spool_decode(s_store, buf, got, &corrupt);
     for (unsigned i = 0; i < sms_spool_count(s_store); ++i) {
         const sms_spool_entry_t *e = sms_spool_at(s_store, i);
         if (e) sms_spool_mark_durable(s_store, e->fingerprint, true);
     }
-    store_unlock();
     free(buf);
     if (corrupt) {
         ESP_LOGW(TAG, "spill file corrupt, discarded");
@@ -393,7 +415,7 @@ static void spool_task(void *arg)
 
 esp_err_t sms_spool_start(void)
 {
-    if (s_store) return ESP_OK;
+    if (s_task) return ESP_OK;
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
         if (!s_lock) return ESP_ERR_NO_MEM;
@@ -402,17 +424,17 @@ esp_err_t sms_spool_start(void)
         s_io_lock = xSemaphoreCreateMutex();
         if (!s_io_lock) return ESP_ERR_NO_MEM;
     }
-    s_store = heap_caps_malloc(sizeof(sms_spool_store_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_store) s_store = malloc(sizeof(sms_spool_store_t));
-    if (!s_store) {
-        ESP_LOGE(TAG, "cannot allocate the pending-delivery spool");
-        return ESP_ERR_NO_MEM;
-    }
-    sms_spool_init(s_store);
     if (!storage_ready()) {
         ESP_LOGW(TAG, "/data unavailable, pending events stay in RAM only");
     } else {
-        load_persisted();
+        /* A spill file means events survived the reboot: restore them now.
+         * Without one the ring stays unallocated until the first outage. */
+        struct stat st;
+        if (stat(SPOOL_PATH, &st) == 0 && st.st_size > 0) {
+            store_lock();
+            (void)ensure_store_locked();
+            store_unlock();
+        }
     }
     if (!xTaskCreate(spool_task, "spool", SPOOL_TASK_STACK, NULL, SPOOL_TASK_PRIO, &s_task)) {
         ESP_LOGE(TAG, "cannot start the spool task");
@@ -443,7 +465,7 @@ bool sms_spool_park(uint8_t kind, int slot, int64_t received_unix, bool ts_valid
                     uint64_t fingerprint, const char *peer, const char *record_id,
                     const char *text)
 {
-    if (!s_store || !text || !text[0]) return false;
+    if (!text || !text[0]) return false;
     size_t len = strlen(text);
     if (len > SMS_SPOOL_TEXT_MAX) len = utf8_trim(text, SMS_SPOOL_TEXT_MAX);
     /* One entry is ~8.4 KB: build it in PSRAM, never on the caller's stack. */
@@ -464,6 +486,11 @@ bool sms_spool_park(uint8_t kind, int slot, int64_t received_unix, bool ts_valid
     e->text_len = (uint16_t)len;
 
     store_lock();
+    if (!ensure_store_locked()) {
+        store_unlock();
+        free(e);
+        return false;
+    }
     const sms_spool_entry_t *queued = sms_spool_find(s_store, fingerprint);
     if (queued) e->durable = queued->durable;
     bool stored = sms_spool_add(s_store, e) != NULL;

@@ -3,7 +3,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define MAP_STORE_CAPACITY 512
+#include "smsf_caps.h"
+
+/* RAM and flash bounded: see smsf_caps.h / Kconfig (smaller on the C3 board). */
+#define MAP_STORE_CAPACITY SMSF_MAP_STORE_CAPACITY
 
 /* Consecutive write failures tolerated before the store short-circuits writes,
  * and the number of attempted writes between the single probe writes that are

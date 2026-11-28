@@ -7,6 +7,9 @@
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ESP_PLATFORM
+#include "esp_timer.h"
+#endif
 
 static const char *TAG = "modem";
 
@@ -150,6 +153,37 @@ static void rx_char(modem_t *m, char c)
     }
 }
 
+#ifdef ESP_PLATFORM
+/* Raw byte dump for pin-map bring-up: the module either answers on the pin pair
+ * we think it uses or stays silent, and the hex shows which. */
+static void sniff_bytes(modem_t *m, const char *data, int n)
+{
+    char hex[16 * 3 + 1];
+    for (int i = 0; i < n; i += 16) {
+        int len = (n - i) > 16 ? 16 : (n - i);
+        for (int j = 0; j < len; j++)
+            snprintf(hex + j * 3, 4, "%02x ", (unsigned char)data[i + j]);
+        hex[len * 3] = '\0';
+        printf("[%s raw] %s\n", modem_name(m), hex);
+    }
+}
+
+void modem_sniff(modem_t *m, int seconds)
+{
+    if (!m || seconds <= 0) return;
+    m->sniff_until_us = esp_timer_get_time() + (int64_t)seconds * 1000000;
+    ESP_LOGW(TAG, "%s raw dump for %d s", modem_name(m), seconds);
+}
+
+#else
+/* Host test builds have no esp_timer; the dump is firmware-only. */
+void modem_sniff(modem_t *m, int seconds)
+{
+    (void)m;
+    (void)seconds;
+}
+#endif
+
 static void rx_task(void *arg)
 {
     modem_t *m = (modem_t *)arg;
@@ -167,6 +201,12 @@ static void rx_task(void *arg)
                 /* Flush can re-enable RX interrupts before releasing the
                  * driver mutex. Retry a contended read on the same wakeup. */
                 if (n < 0) vTaskDelay(1);
+#ifdef ESP_PLATFORM
+                if (m->sniff_until_us && esp_timer_get_time() < m->sniff_until_us) {
+                    sniff_bytes(m, (const char *)buf, n);
+                    continue;
+                }
+#endif
                 for (int i = 0; i < n; i++) {
                     rx_char(m, (char)buf[i]);
                 }
@@ -207,7 +247,8 @@ esp_err_t modem_init(modem_t *m, int idx)
         .source_clk = UART_SCLK_XTAL,
     };
 
-    ESP_ERROR_CHECK(uart_driver_install(m->uart, 4096, 2048, 20, &m->uart_events, 0));
+    ESP_ERROR_CHECK(uart_driver_install(m->uart, SMSF_MODEM_UART_RX, SMSF_MODEM_UART_TX, 20,
+                                       &m->uart_events, 0));
     ESP_ERROR_CHECK(uart_param_config(m->uart, &cfg));
     ESP_ERROR_CHECK(uart_set_pin(m->uart, m->pin.tx, m->pin.rx,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
@@ -220,9 +261,9 @@ esp_err_t modem_init(modem_t *m, int idx)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&io));
-    gpio_set_level(m->pin.rst, 0);
+    gpio_set_level(m->pin.rst, SMSF_MODEM_EN_IDLE_LEVEL);
 
-    xTaskCreate(rx_task, m->pin.name, 4096, m, 12, NULL);
+    xTaskCreate(rx_task, m->pin.name, SMSF_MODEM_RX_TASK_STACK, m, 12, NULL);
     ESP_LOGI(TAG, "%s uart%d TX=%d RX=%d RST=%d", m->pin.name, m->uart,
              m->pin.tx, m->pin.rx, m->pin.rst);
     return ESP_OK;
@@ -479,6 +520,38 @@ esp_err_t modem_sms_text(modem_t *m, const char *dest, const char *text,
     return result;
 }
 
+void modem_set_pins(modem_t *m, int tx, int rx)
+{
+    if (m->pin.tx == tx && m->pin.rx == rx) return;
+    m->pin.tx = tx;
+    m->pin.rx = rx;
+    esp_err_t err = uart_set_pin(m->uart, tx, rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "%s UART pin reconfiguration failed: %s", modem_name(m),
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "%s UART pins retargeted to TX=%d RX=%d", modem_name(m), tx, rx);
+    }
+}
+
+void modem_power_cycle(modem_t *m, int en_idle_level)
+{
+    /* Pulse the enable line away from its running level: a power-cycle on the
+     * C3 carrier board (EN high = powered) and a reset pulse on the S3 board. */
+    gpio_set_level(m->pin.rst, en_idle_level ? 0 : 1);
+    vTaskDelay(pdMS_TO_TICKS(SMSF_MODEM_EN_HOLD_MS));
+    gpio_set_level(m->pin.rst, en_idle_level);
+}
+
+void modem_hard_reset(modem_t *m, int en_idle_level, uint32_t hold_ms)
+{
+    /* A short pulse is enough for a healthy module, but a wedged SIM interface
+     * needs the enable line held off long enough to drain the supply. */
+    gpio_set_level(m->pin.rst, en_idle_level ? 0 : 1);
+    vTaskDelay(pdMS_TO_TICKS(hold_ms));
+    gpio_set_level(m->pin.rst, en_idle_level);
+}
+
 esp_err_t modem_reset_hw(modem_t *m)
 {
     ESP_LOGW(TAG, "%s hardware reset", modem_name(m));
@@ -486,9 +559,7 @@ esp_err_t modem_reset_hw(modem_t *m)
         ESP_LOGW(TAG, "%s reset skipped: modem busy", modem_name(m));
         return ESP_ERR_TIMEOUT;
     }
-    gpio_set_level(m->pin.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    gpio_set_level(m->pin.rst, 0);
+    modem_power_cycle(m, SMSF_MODEM_EN_IDLE_LEVEL);
     vTaskDelay(pdMS_TO_TICKS(300));
     uart_flush_input(m->uart);
     taskENTER_CRITICAL(&m->rx_mux);

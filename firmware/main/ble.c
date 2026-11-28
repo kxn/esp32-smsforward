@@ -1,4 +1,5 @@
 #include "ble.h"
+#include "smsf_caps.h"
 #include "rpc.h"
 #include "cfg.h"
 #include "ble_lifecycle_policy.h"
@@ -10,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -309,6 +311,21 @@ static esp_err_t ble_host_start(void)
     if (s_host_running) return ESP_OK;
     s_nimble_host_stopped = false;
 
+#if SMSF_BLE_MIN_FREE_HEAP > 0
+    /* The controller and host need one contiguous DMA block plus a large total
+     * budget; when either is missing the closed-source controller error path
+     * frees memory it never allocated and the firmware aborts. Report "retry
+     * later" instead of crashing. */
+    size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (free_int < (size_t)SMSF_BLE_MIN_FREE_HEAP || largest < (size_t)SMSF_BLE_MIN_BLOCK) {
+        ESP_LOGW(TAG, "BLE deferred: %u B free, %u B contiguous (needs %u/%u)",
+                 (unsigned)free_int, (unsigned)largest,
+                 (unsigned)SMSF_BLE_MIN_FREE_HEAP, (unsigned)SMSF_BLE_MIN_BLOCK);
+        return ESP_ERR_NO_MEM;
+    }
+#endif
+
     esp_err_t err = rpc_init();
     if (err != ESP_OK) return err;
 
@@ -319,7 +336,16 @@ static esp_err_t ble_host_start(void)
     s_cmd_q = xQueueCreate(4, sizeof(ble_cmd_t));
     if (!s_cmd_q) return ESP_ERR_NO_MEM;
     err = nimble_port_init();
-    if (err != ESP_OK) goto fail_queue;
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nimble init failed: %s", esp_err_to_name(err));
+        goto fail_queue;
+    }
+#if SMSF_BLE_MIN_FREE_HEAP > 0
+    /* Boards without PSRAM run close to the limit, so report what is left. */
+    ESP_LOGI(TAG, "nimble up: %u B internal heap, %u B largest block",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+#endif
 
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
@@ -340,7 +366,7 @@ static esp_err_t ble_host_start(void)
     }
     ble_svc_gap_device_name_set(s_name);
 
-    if (xTaskCreate(ble_cmd_task, "ble_cmd", 6144, NULL, 5,
+    if (xTaskCreate(ble_cmd_task, "ble_cmd", SMSF_BLE_CMD_TASK_STACK, NULL, 5,
                     &s_cmd_task_handle) != pdPASS) {
         err = ESP_ERR_NO_MEM;
         goto fail_nimble;
@@ -426,10 +452,15 @@ static void ble_lifecycle_task(void *arg)
         bool should_run = ble_host_allowed();
 
         bool retry = false;
+        uint32_t retry_ms = 1000;
         if (should_run && !s_host_running) {
             esp_err_t err = ble_host_start();
             if (err != ESP_OK) {
-                ESP_LOGE(TAG, "BLE start failed: %s", esp_err_to_name(err));
+                if (err == ESP_ERR_NO_MEM) {
+                    retry_ms = 30000;
+                } else {
+                    ESP_LOGE(TAG, "BLE start failed: %s", esp_err_to_name(err));
+                }
                 retry = true;
             }
         } else if (!should_run && s_host_running) {
@@ -440,7 +471,7 @@ static void ble_lifecycle_task(void *arg)
             }
         }
 
-        (void)ulTaskNotifyTake(pdTRUE, retry ? pdMS_TO_TICKS(1000) : portMAX_DELAY);
+        (void)ulTaskNotifyTake(pdTRUE, retry ? pdMS_TO_TICKS(retry_ms) : portMAX_DELAY);
     }
 }
 

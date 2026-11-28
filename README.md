@@ -8,7 +8,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 设备 | 目前仅实测 **ESP32‑S3 + 两个 ML307A** 的双卡板，使用 8 MB Flash、8 MB 八线 PSRAM。固件按该板的模组接线编译。ESP32‑C3 版和其他接线的板子尚未验证，请勿刷入本发布包。 |
+| 设备 | 实测两种板子：**ESP32‑S3 + 两个 ML307A**（8 MB Flash、8 MB 八线 PSRAM）和 **ESP32‑C3 + 两个 ML307A**（4 MB Flash、无 PSRAM）。两种板子的固件包和分区表不同，刷机前确认板子型号。其他接线的板子需要自行改板级引脚表。 |
 | SIM 卡 | 在兼容双卡板上可以只插一张卡，也可以插两张。请确认卡已开通所需的短信、语音或彩信业务，并在关机时装卡。 |
 | 网络 | 准备可访问飞书开放平台的 2.4 GHz Wi‑Fi。进入局域网管理页时，手机或电脑需要能访问设备所在的局域网。 |
 | 刷机 | 准备一台电脑、一根可传数据的 USB 线，以及 Python 3.10 或更新版本。 |
@@ -17,7 +17,7 @@
 
 ## 1. 下载并刷入固件
 
-1. 在发布页下载适用于你的硬件的 `esp32-smsforward-s3-ml307a.zip` 并解压，保留解压后的目录结构。 [GitHub Releases](https://github.com/kxn/esp32-smsforward/releases)
+1. 在发布页下载适用于你的硬件的压缩包并解压，保留解压后的目录结构：ESP32‑S3 板用 `esp32-smsforward-s3-ml307a.zip`，ESP32‑C3 板用 `esp32-smsforward-c3-ml307a.zip`。两个包不能混刷，板型标识和分区表都在镜像里核对过。 [GitHub Releases](https://github.com/kxn/esp32-smsforward/releases)
 2. 用数据线把设备连到电脑，找到新增的串口。Windows 在「设备管理器 → 端口（COM 和 LPT）」查看。macOS 可执行 `ls /dev/cu.*`，Linux 可查看 `/dev/ttyACM*` 或 `/dev/ttyUSB*`。关闭占用串口的工具。
 3. 在解压目录打开终端。把 `COM3` 换成实际串口。如果启动 Python 用的是 `py` 或 `python3`，下方命令也相应替换 `python`。安装刷机工具，然后确认识别到的是 ESP32‑S3 和 8 MB Flash。
 
@@ -26,11 +26,15 @@
    python -m esptool --chip esp32s3 --port COM3 flash-id
    ```
 
+   ESP32‑C3 板把 `--chip esp32s3` 换成 `--chip esp32c3`，Flash 大小为 4 MB。C3 板通过 USB 直接刷机，esptool 能自己让芯片进入下载模式，不需要按 BOOT。
+
 4. 首次覆盖原厂固件前，读取并保存整片备份，以便将来恢复原厂状态。备份可能含密码或短信，请妥善保管。
 
    ```sh
    python -m esptool --chip esp32s3 --port COM3 read-flash 0x0 0x800000 my-device-backup.bin
    ```
+
+   ESP32‑C3 板读整片备份的长度是 `0x400000`。
 
 5. 在同一目录运行一次刷机命令。`flash_args` 随包提供，包含本版本的镜像地址和参数。等待工具写入并校验。若设备没有自动启动，按 RESET/EN 或重新插拔 USB。
 
@@ -38,7 +42,7 @@
    python -m esptool --chip esp32s3 --port COM3 --baud 115200 write-flash '@flash_args'
    ```
 
-如果工具一直停在 `Connecting...`，可以手动进入下载模式。按住 BOOT，短按并松开 RESET/EN，再松开 BOOT。设备没有 RESET/EN 按键时，可在断电后按住 BOOT 接通 USB，待串口出现再松开。进入下载模式后串口号可能变化，重新查看并运行命令。 [Espressif ESP32‑S3 刷机文档](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/)
+如果工具一直停在 `Connecting...`，可以手动进入下载模式。按住 BOOT，短按并松开 RESET/EN，再松开 BOOT。设备没有 RESET/EN 按键时，可在断电后按住 BOOT 接通 USB，待串口出现再松开。进入下载模式后串口号可能变化，重新查看并运行命令。 [Espressif ESP32‑S3 刷机文档](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/) · [ESP32‑C3 刷机文档](https://docs.espressif.com/projects/esptool/en/latest/esp32c3/)
 
 ## 2. 用蓝牙连接设备和 Wi‑Fi
 
@@ -46,6 +50,8 @@
 2. 点击「连接设备」，在浏览器弹窗里选中名称以 `SMSF-` 开头的设备。按浏览器提示允许访问蓝牙，无需先到系统蓝牙设置里配对或输入 PIN。选中设备后，页面会读出概览。
 3. 进入「网络」，用「扫描网络」选择 Wi‑Fi，或手动输入 Wi‑Fi 名称。填写密码，保持「自动获取 IP（DHCP）」开启。
 4. 点击「保存并连接」，回到「设备概览」。等 Wi‑Fi 显示已连接且有 IP 地址后，继续配置飞书。首次配置期间可随时通过蓝牙读取和保存设置。
+
+ESP32‑C3 板没有 PSRAM，蓝牙配网栈和 Wi‑Fi＋TLS 转发栈无法同时驻留内存，所以配网流程略有不同：填好 Wi‑Fi 和飞书凭证后设备先把配置存进 NVS，再等约 8 秒（留出最后几次蓝牙读写的时间）自动重启，重启后关闭蓝牙、直接以转发模式运行。此时如果想再改 Wi‑Fi，用下面的 USB 控制台命令，蓝牙不会再打开。ESP32‑S3 板仍在连上 Wi‑Fi 和飞书之后才提交配置，蓝牙随之关闭。
 
 也可以在电脑上自托管随新版固件包提供的配置页。在解压目录运行 `python -m http.server 8765 --bind 127.0.0.1 --directory web`，保持终端打开，再在同一台电脑上用 Chrome 或 Edge 访问 `http://127.0.0.1:8765/`。
 
@@ -109,7 +115,7 @@
 
 ### 断网期间的短信和来电
 
-飞书或外网不可用时，设备不会丢短信：收到的短信和来电通知先在内存缓存（PSRAM）里排队，正文在收到那一刻就写好，所以补发出来的仍是当时的收信或来电时间。缓存只在必要时才整块写进存储分区——收到第一条待补发消息时、累计到 8 条时、距上次写入满 10 分钟时、SIM 卡快满时以及重启前各写一次，不会每条短信都写一次 flash。缓存最多保留 256 条（占用约 2 MB PSRAM，与芯片上闲置的 8 MB PSRAM 相比留有余量），超出后先丢弃最早的并在管理页计数。飞书恢复后缓存按原顺序补发；已写入存储分区的内容断电后也会继续补发，只有刚收到、还没写入的少量来电通知可能在断电时丢失（短信本身仍在 SIM 卡上）。局域网管理页的「待补发」卡片显示还有多少条在等发送，「上行网络」卡片显示外网是否可达、已异常多久，以及 DNS 和 TCP 探测各自的结果。彩信只发通知、正文另外下载，通知仍以 SIM 卡为队列（补发后自动删除），所以长时间断网时彩信通知会占用 SIM 卡槽位，但恢复后能补发，不会丢。状态接口里的 `sms.journal_ok` 表示去重日志是否正常，`false` 时说明日志槽写入失败，重启前后可能重复推送同一条；`sms.sweep_ms` 是 SIM 卡重扫的当前间隔（空转时会从 30 秒逐步退到 5 分钟）。
+飞书或外网不可用时，设备不会丢短信：收到的短信和来电通知先在内存缓存（PSRAM）里排队，正文在收到那一刻就写好，所以补发出来的仍是当时的收信或来电时间。缓存只在必要时才整块写进存储分区——收到第一条待补发消息时、累计到 8 条时、距上次写入满 10 分钟时、SIM 卡快满时以及重启前各写一次，不会每条短信都写一次 flash。缓存条数按芯片内存分级：ESP32‑S3 板最多保留 256 条（占用约 2 MB PSRAM），ESP32‑C3 板只有内部 RAM，保留 4 条、每条正文最多 1536 字节，超出后先丢弃最早的并在管理页计数。C3 上的缓存只在真有积压时才分配内存，空闲时不占。飞书恢复后缓存按原顺序补发；已写入存储分区的内容断电后也会继续补发，只有刚收到、还没写入的少量来电通知可能在断电时丢失（短信本身仍在 SIM 卡上）。局域网管理页的「待补发」卡片显示还有多少条在等发送，「上行网络」卡片显示外网是否可达、已异常多久，以及 DNS 和 TCP 探测各自的结果。彩信只发通知、正文另外下载，通知仍以 SIM 卡为队列（补发后自动删除），所以长时间断网时彩信通知会占用 SIM 卡槽位，但恢复后能补发，不会丢。ESP32‑C3 板没有 PSRAM，彩信正文下载上限是 96 KB，超过的彩信只保留到达通知并在日志里说明，不会因为分配失败影响其他功能。状态接口里的 `sms.journal_ok` 表示去重日志是否正常，`false` 时说明日志槽写入失败，重启前后可能重复推送同一条；`sms.sweep_ms` 是 SIM 卡重扫的当前间隔（空转时会从 30 秒逐步退到 5 分钟）。
 
 通过蓝牙或局域网连接设备后，在「设备概览 → 运行监控」可查看 CPU 平均占用、各核占用、芯片内部温度、可用内存和自开机以来的运行时间。设备每 5 秒统计一次 CPU 占用，并在窗口结束时读取芯片内部传感器。温度读数代表 ESP 芯片，4G 模组和室温需单独测量。CPU 百分比表示这个窗口中运行任务的核心时间占比，首次连接请等一个完整窗口。页面上的「最近读取」是当前浏览器的时间。保持概览页在前台时约每 5 秒更新一次，切换到其他设置页或隐藏标签页会暂停采样读取。返回概览后会恢复更新。最后一个查看者离开约 15 秒后，设备停止后台采样。
 
@@ -178,6 +184,21 @@ net
 
 `net` 显示设备 IP、飞书长连接状态和外网探测结果。设备重新上线后直接刷新原来的管理页即可；在新的浏览器或标签页打开时才需要发送 `/web` 取链接。按 Ctrl+] 退出串口终端。
 
+排障时还有几条命令（参数里的 `1`/`2` 是卡槽号，见 `info` 输出）：
+
+```text
+info                     板型、芯片、内存、两个卡槽的模组与 SIM 状态
+tasks                    各任务剩余栈，定位栈溢出
+send <槽> <号码> <内容>    从指定卡槽直接发一条短信（会消耗套餐）
+powercycle <槽> [毫秒]     把该槽模组断电重启，默认按住 3 秒
+pset <槽> <TX> <RX> <0|1> 手工指定该槽引脚与 EN 空闲电平，用于接线不明时试探
+raw <槽> <秒>              打印该槽收到的原始字节，用于确认 UART 是否通
+setup                     把当前 Wi‑Fi 与飞书凭证提交为已完成配网
+factoryreset              下次启动擦除配置，回到蓝牙配网
+```
+
+`powercycle` 是模组卡住的常用解法：`+CME ERROR: 13`、`AT+CPMS` 反复失败这类"模组能应答但 SIM 接口没起来"的状态，靠软件复位恢复不了，必须让模组真正断电再上电。固件在无 PSRAM 的 C3 板上每次探测都会把使能线按住 1.5 秒，S3 板上是 120 毫秒。
+
 ### 恢复出厂设置
 
 在飞书私聊发送 `/web`，打开获得授权的局域网管理页。进入「系统 → 恢复出厂设置」，阅读对话框，再选「确认恢复出厂」。选择「取消」或按 Esc 可关闭对话框。恢复出厂会清除 Wi‑Fi、飞书凭证和绑定、卡槽设置、引用映射及去重记录，保留当前固件和 SIM 卡内的短信。设备会重启并重新开放蓝牙配网。
@@ -200,6 +221,7 @@ python -m esptool --chip esp32s3 --port COM3 --baud 115200 write-flash 0x0 my-de
 | 机器人在飞书里搜不到 | 检查应用有没有添加机器人、版本是否已发布、自己的飞书账号是否包含在应用可用范围内。 |
 | `/web` 链接打不开 | 检查手机或电脑与设备所在网络能否互访。访客 Wi‑Fi 有时会隔离设备，手机也可能走移动数据。先在同一标签页刷新；设备 IP 变了就把链接里的 IP 换成新地址。确实需要新链接时再发送 `/web`，并保留链接的 `http://`。 |
 | `/sims` 号码未知，短信或呼转失败 | 先确认有卡的槽已经注册网络，再在网页的「卡槽」补填真实本机号码。核对号码唯一、命令包含完整本机号，以及 SIM 套餐允许发送短信或设置呼转。若设备提示刷新失败，等模组恢复后重试。 |
+| 卡槽一直显示未就绪、`+CME ERROR: 13` | 先看 `info` 里该槽的模组是否应答。能应答但 SIM 不 READY 时用 `powercycle <槽>` 让模组断电重启，再等 30 秒左右。反复失败再检查 SIM 是否插好、是否已被运营商停卡。 |
 | 只收到彩信提醒 | 核对是否处于漫游、彩信大小是否在 2 MiB 以内、SIM 是否仍开通彩信，以及 `im:resource` 随应用版本生效。 |
 | 通知时间不对 | 看「设备概览」中的时间同步状态，必要时到「系统」检查时区。北京时间选择 UTC+8。 |
 | 断网一阵后飞书没有自动恢复 | 设备只在**外网真的不可达或时钟没同步**时才逐级升级，链路本身正常时仍由每 5–8 秒的重连负责。外网不可达时升级顺序是：约 2 分钟后重启时间同步 → 5 分钟续租 DHCP → 10 分钟重新关联 Wi‑Fi → 20 分钟再续租一次 DHCP → 约 45 分钟仍不通才受控重启一次，两小时内不会重复重启；两次动作之间至少间隔 45 秒，避免来回折腾。「上行网络」卡片分别显示 DNS 和 TCP 探测结果，可以区分「只是 DNS 有问题」和「TCP 都被挡住」，并显示已异常多久。如果 `net.internet_ok` 一直是 `false`，问题在路由器或宽带侧。如果只是时钟没同步而外网通畅，设备只反复重试时间同步，不会因为 NTP 被封就一路升级到重启（每 10 分钟再试一次）。阈值以 `firmware/main/net_health_policy.h` 为准。 |
@@ -211,16 +233,40 @@ python -m esptool --chip esp32s3 --port COM3 --baud 115200 write-flash 0x0 my-de
 
 使用预编译固件时，可跳过本节。开发和实板测试使用 ESP-IDF 5.4.0。在已启用 ESP-IDF 的终端进入源码目录，运行以下命令。刷机后可用 USB 串口监视器输入 `info`，查看实际运行的镜像标识。
 
+同一份源码支持两个目标，板级差异集中在板级头文件、`sdkconfig.defaults.<target>` 和分区表里。
+
 ```sh
 cd firmware
-idf.py set-target esp32s3
-idf.py build
+
+# ESP32-S3 板（8 MB Flash + 8 MB PSRAM）
+idf.py -B build -DIDF_TARGET=esp32s3 build
 python ../tools/pack_update.py build
-idf.py -p COM3 flash monitor
+
+# ESP32-C3 板（4 MB Flash，无 PSRAM）
+idf.py -B build-c3 -DIDF_TARGET=esp32c3 -DSDKCONFIG=sdkconfig.c3 build
+python ../tools/pack_update.py build-c3
 ```
 
-打包命令在当前目录生成 `esp32-smsforward-s3-ml307a.smsfw`，可选择在命令末加上自定义的 `.smsfw` 输出路径。请传入本次构建使用的目录。如果用 `idf.py -B <目录>` 构建，打包时也传入该目录。打包工具会核对镜像中的项目、版本和板型标识，以及构建出的分区表。
+两个目标分开用各自的构建目录和 sdkconfig，互不覆盖。打包命令在构建目录旁生成对应名字的 `.smsfw`（`esp32-smsforward-s3-ml307a.smsfw` 或 `esp32-smsforward-c3-ml307a.smsfw`），可选择在命令末加上自定义的输出路径。打包工具会核对镜像中的项目、版本、板型标识和芯片型号，以及构建出的分区表。
 
-切换硬件前，请核对模组型号、UART 与复位引脚、Flash 分区及 PSRAM 容量。当前双 ML307A 板的引脚表在 [boards/dual_ml307a_s3.h](firmware/main/boards/dual_ml307a_s3.h)，内存与 Flash 参数在 [sdkconfig.defaults.esp32s3](firmware/sdkconfig.defaults.esp32s3)。C3 版需要独立板级配置和实机验证。
+刷机用 `python tools/flash.py --target esp32c3 --build`（或 `--target esp32s3`），它会按目标选择构建目录、调用 `idf.py`，再用 esptool 写入。ESP32‑C3 走 USB‑Serial/JTAG，esptool 自己就能让芯片进入下载模式，不需要按 BOOT；S3 板同样如此。也可以直接 `idf.py -B build-c3 -DIDF_TARGET=esp32c3 -DSDKCONFIG=sdkconfig.c3 -p COM3 flash monitor`。
+
+切换硬件时请核对模组型号、UART 与复位引脚、Flash 分区及 PSRAM 容量。引脚表在 [boards/dual_ml307a_s3.h](firmware/main/boards/dual_ml307a_s3.h) 和 [boards/dual_ml307a_c3.h](firmware/main/boards/dual_ml307a_c3.h)，板型标识在 [board_identity.h](firmware/main/board_identity.h)，Flash 与内存参数在 [sdkconfig.defaults.esp32s3](firmware/sdkconfig.defaults.esp32s3) 和 [sdkconfig.defaults.esp32c3](firmware/sdkconfig.defaults.esp32c3)，分区表在 [partitions.csv](firmware/partitions.csv) 和 [partitions_4mb.csv](firmware/partitions_4mb.csv)。
+
+### 两个目标的差异
+
+能共用的代码全部共用，差异用 Kconfig（[main/Kconfig](firmware/main/Kconfig)）收口：内存受限时自动选小缓冲、小缓存、少任务栈。[smsf_caps.h](firmware/main/smsf_caps.h) 把"有 PSRAM/无 PSRAM"翻译成一组容量宏，各模块只引用宏，不再自己判断芯片。
+
+| 项目 | ESP32‑S3 板 | ESP32‑C3 板 |
+| --- | --- | --- |
+| Flash / PSRAM | 8 MB / 8 MB 八线 PSRAM | 4 MB / 无 |
+| 应用分区 | 双 OTA，各 0x1E0000 | 双 OTA，各 0x1D0000 |
+| 断网缓存 | 256 条，正文 8448 字节 | 4 条，正文 1536 字节 |
+| 号码归属地缓存 | 512 项 | 32 项 |
+| 彩信正文上限 | 2 MB | 96 KB |
+| 配网时序 | 连上 Wi‑Fi 和飞书后关闭蓝牙 | 存下配置后重启进转发模式 |
+| 空闲内部堆 | 约 150 KB | 约 27 KB |
+
+C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DRAM）、只装常用根证书、网页预压缩成 gzip、任务栈按实测高水位收紧。修改这些数值后请重新实测 `info` 里的可用内存。
 
 项目根目录下可运行 `python tools/test_host.py`（需要 GCC）和 `python tools/test_soak.py`。浏览器测试可用 `python -m pip install playwright`、`python -m playwright install chromium` 后运行 `python tools/test_web.py`。推送到 `main` 时 [.github/workflows/ci.yml](.github/workflows/ci.yml) 会自动跑这两套测试，改动了交付/恢复逻辑请先本地跑通。

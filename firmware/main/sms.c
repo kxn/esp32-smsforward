@@ -1,4 +1,5 @@
 #include "sms.h"
+#include "smsf_caps.h"
 #include "pdu.h"
 #include "cmd.h"
 #include "feishu.h"
@@ -16,6 +17,7 @@
 #include "wap_mms.h"
 #include "mms_inbox.h"
 #include "mms_policy.h"
+#include "smsf_mem.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -332,8 +334,7 @@ static void ensure_pending_durable(void)
 
 static void *sms_alloc(size_t size)
 {
-    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : malloc(size);
+    return smsf_big_alloc(size);
 }
 
 static void concat_flush(int i, bool timeout)
@@ -1052,7 +1053,7 @@ esp_err_t sms_init(modem_t *modems)
     sms_assembly_init(&s_concat);
     if (!sms_seen_init(&s_seen, "/data/sms_seen.dat")) return ESP_FAIL;
     sms_spool_set_send_fn(spool_send_entry);
-    if (xTaskCreate(ring_task, "ring", 12288, NULL, 9, NULL) != pdPASS ||
+    if (xTaskCreate(ring_task, "ring", SMSF_SMS_RING_TASK_STACK, NULL, 9, NULL) != pdPASS ||
         xTaskCreate(concat_timer_task, "concat", 3072, NULL, 5, NULL) != pdPASS ||
         xTaskCreate(sms_retry_task, "sms_retry", 3072, NULL, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "required SMS worker creation failed");

@@ -26,6 +26,11 @@ typedef struct {
     uint8_t last_reset_reason;
 } modem_health_status_t;
 
+/* Optional hook: re-learn the board's UART/enable map when a module stays silent
+ * across hardware resets (rewired board, stale cached probe result). */
+typedef bool (*health_reprobe_fn)(int slot);
+void health_set_reprobe(health_reprobe_fn fn);
+
 void health_start(modem_t *modems);
 void health_sms_blink(void);
 void health_error_blink(void);

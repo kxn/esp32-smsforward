@@ -26,6 +26,15 @@ static const modem_pin_t MODEM_PINS[MODEM_COUNT] = {{1,2,3,"fake0",0},{4,5,6,"fa
 #include "freertos/portmacro.h"
 #include "board.h"
 #endif
+#include "smsf_caps.h"
+#ifdef MODEM_HOST_FAKE
+/* Host builds include this header without board.h: the enable line has no
+ * meaning off-hardware, so the S3 carrier default stands in. Hardware builds get
+ * the real value from board.h (included above, before smsf_caps.h). */
+#ifndef SMSF_MODEM_EN_IDLE_LEVEL
+#define SMSF_MODEM_EN_IDLE_LEVEL 0
+#endif
+#endif
 #if !defined(MODEM_TXN_HOST_TEST)
 #include "freertos/queue.h"
 #endif
@@ -118,9 +127,9 @@ struct modem_s {
     uint8_t recovery_probe_kind;
     uint8_t unsafe_probe_mask;
     bool line_overflow;
-    char resp[8192];
+    char resp[SMSF_MODEM_RESP_MAX];
     size_t resp_len;
-    char line[2304];
+    char line[SMSF_MODEM_LINE_MAX];
     size_t line_len;
     char sca[24];          /* 短信中心号码，初始化时从 AT+CSCA? 读取 */
     char timed_out_cmd[32];
@@ -128,6 +137,10 @@ struct modem_s {
     modem_observer_cb_t observer_cb;
     void *observer_ctx;
     bool ready;
+    /* Diagnostic-only: dump raw UART bytes to the console until this deadline
+     * (esp_timer microseconds, 0 = off). Used while a board's pin map is still
+     * being verified; parsing is skipped for the duration. */
+    int64_t sniff_until_us;
 };
 
 esp_err_t modem_init(modem_t *m, int idx);
@@ -140,6 +153,13 @@ esp_err_t modem_sms_pdu(modem_t *m, const char *pdu_hex, int tpdu_len,
 esp_err_t modem_sms_text(modem_t *m, const char *dest, const char *text,
                          char *out, size_t outlen, int timeout_ms);
 esp_err_t modem_reset_hw(modem_t *m);
+/* Board bring-up helpers for carriers whose TX/RX labels or enable polarity are
+ * not verifiable from the schematic alone: re-target the UART pins at runtime
+ * and power-cycle the module through an assumed enable level. */
+void modem_set_pins(modem_t *m, int tx, int rx);
+void modem_power_cycle(modem_t *m, int en_idle_level);
+void modem_hard_reset(modem_t *m, int en_idle_level, uint32_t hold_ms);
+void modem_sniff(modem_t *m, int seconds);
 bool modem_is_desynced(modem_t *m);
 const char *modem_name(const modem_t *m);
 #endif

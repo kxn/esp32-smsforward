@@ -31,6 +31,13 @@ _Static_assert(sizeof(((esp_app_desc_t *)0)->version) == FIRMWARE_VERSION_SIZE, 
 
 static const char *TAG = "firmware";
 static const char PROJECT[] = "newsmsforward";
+
+/* The uploaded .smsfw must have been built for the SoC we are running on. */
+#if CONFIG_IDF_TARGET_ESP32C3
+#define SMSF_IMAGE_CHIP_ID ESP_CHIP_ID_ESP32C3
+#else
+#define SMSF_IMAGE_CHIP_ID ESP_CHIP_ID_ESP32S3
+#endif
 static atomic_int s_operation;
 static atomic_bool s_trial_ready;
 static bool (*s_lan_healthy)(void);
@@ -117,7 +124,7 @@ static bool image_prefix_valid(const uint8_t *prefix, char version[FIRMWARE_VERS
     memcpy(&image, prefix, sizeof(image));
     memcpy(&segment, prefix + sizeof(image), sizeof(segment));
     memcpy(&desc, prefix + FIRMWARE_APP_OFFSET, sizeof(desc));
-    if (image.magic != ESP_IMAGE_HEADER_MAGIC || image.chip_id != ESP_CHIP_ID_ESP32S3 ||
+    if (image.magic != ESP_IMAGE_HEADER_MAGIC || image.chip_id != SMSF_IMAGE_CHIP_ID ||
         !image.segment_count || image.segment_count > ESP_IMAGE_MAX_SEGMENTS ||
         segment.data_len < sizeof(desc) + sizeof(smsf_board_desc_t) || desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
         memcmp(desc.project_name, PROJECT, sizeof(PROJECT)))

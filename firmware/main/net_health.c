@@ -1,4 +1,5 @@
 #include "net_health.h"
+#include "smsf_caps.h"
 
 #include <stdint.h>
 #include <time.h>
@@ -20,7 +21,7 @@
 static const char *TAG = "net_health";
 
 #define SUPERVISOR_PERIOD_MS 5000
-#define SUPERVISOR_STACK 5120
+#define SUPERVISOR_STACK SMSF_NET_SUPERVISOR_STACK
 #define SUPERVISOR_PRIO 3
 /* Probe often while something is wrong, rarely while everything works: each
  * probe costs a DNS lookup plus a TCP handshake. */

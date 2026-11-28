@@ -9,6 +9,7 @@
 esp_err_t wifi_start(const app_cfg_t *cfg);
 esp_err_t wifi_reconfigure(const app_cfg_t *cfg);
 esp_err_t wifi_preinit(void);   /* Initialize network interfaces without starting Wi-Fi. */
+esp_err_t wifi_release(void);   /* Release the driver RAM; the next start re-initializes it. */
 bool wifi_config_applied(void);
 bool wifi_connected(void);
 bool wifi_online_for(const app_cfg_t *cfg); /* Got IPv4 on the currently saved AP. */

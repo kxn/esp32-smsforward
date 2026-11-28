@@ -1,12 +1,15 @@
 #include "lan_web.h"
+#include "smsf_caps.h"
 
 #include "factory_reset.h"
 #include "firmware_update.h"
 #include "rpc.h"
 #include "wifi.h"
+#include "smsf_mem.h"
 
 #include <ctype.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,11 +31,13 @@ static atomic_bool s_available;
 static SemaphoreHandle_t s_lock;
 static char s_token[33];
 
-extern const char _binary_index_html_start[];
-extern const char _binary_index_html_end[];
+/* The console page is embedded gzipped (tools/gzip_web.py) and sent with
+ * Content-Encoding: gzip; every browser inflates it transparently. */
+extern const uint8_t _binary_index_html_gz_start[];
+extern const uint8_t _binary_index_html_gz_end[];
 
 #define LAN_RPC_BODY_MAX 2048
-#define LAN_RPC_RESPONSE_MAX 8192
+#define LAN_RPC_RESPONSE_MAX SMSF_LAN_RPC_RESPONSE_MAX
 #define LAN_AUTH_HEADER_MAX 64
 
 static void set_security_headers(httpd_req_t *req)
@@ -56,10 +61,12 @@ static esp_err_t send_json_status(httpd_req_t *req, const char *status, const ch
 
 static esp_err_t page_get(httpd_req_t *req)
 {
-    const size_t page_len = (size_t)(_binary_index_html_end - _binary_index_html_start - 1);
+    const size_t page_len = (size_t)(_binary_index_html_gz_end - _binary_index_html_gz_start);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_set_hdr(req, "Vary", "Accept-Encoding");
     set_security_headers(req);
-    return httpd_resp_send(req, _binary_index_html_start, page_len);
+    return httpd_resp_send(req, (const char *)_binary_index_html_gz_start, page_len);
 }
 
 static esp_err_t api_info_get(httpd_req_t *req)
@@ -113,9 +120,7 @@ static bool request_has_token(httpd_req_t *req)
 
 static void *alloc_io_buffer(size_t len)
 {
-    void *p = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!p) p = malloc(len);
-    return p;
+    return smsf_big_alloc(len);
 }
 
 static esp_err_t rpc_post(httpd_req_t *req)
@@ -289,6 +294,14 @@ static bool derive_token_locked(void)
 esp_err_t lan_web_start(void)
 {
     if (!wifi_connected()) return ESP_ERR_INVALID_STATE;
+#if SMSF_LAN_MIN_FREE_HEAP > 0
+    size_t lan_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (lan_free < SMSF_LAN_MIN_FREE_HEAP) {
+        ESP_LOGW(TAG, "management server deferred: %u B free (needs %u)",
+                 (unsigned)lan_free, (unsigned)SMSF_LAN_MIN_FREE_HEAP);
+        return ESP_ERR_NO_MEM;
+    }
+#endif
     esp_err_t rpc_err = rpc_init();
     if (rpc_err != ESP_OK) return rpc_err;
     if (!s_lock) {

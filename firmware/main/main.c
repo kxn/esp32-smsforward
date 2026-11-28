@@ -14,6 +14,7 @@
 #include "driver/gpio.h"
 
 #include "board.h"
+#include "smsf_caps.h"
 #include "modem.h"
 #include "console.h"
 #include "sms.h"
@@ -221,16 +222,180 @@ static void boot_ok_task(void *arg)
 
 static void leds_init(void)
 {
+    uint64_t mask = 0;
+#if BOARD_HAS_LED1
+    mask |= 1ULL << PIN_LED1;
+#endif
+#if BOARD_HAS_LED2
+    mask |= 1ULL << PIN_LED2;
+#endif
+    if (!mask) return;  /* carrier board without status LEDs (ESP32-C3 board) */
     gpio_config_t io = {
-        .pin_bit_mask = (1ULL << PIN_LED1) | (1ULL << PIN_LED2),
+        .pin_bit_mask = mask,
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&io);
-    gpio_set_level(PIN_LED1, 0);
-    gpio_set_level(PIN_LED2, 0);
+    board_led_set(PIN_LED1, 0);
+    board_led_set(PIN_LED2, 0);
+}
+
+/* Board bring-up.
+ *
+ * The boot path is deliberately linear: one power cycle, the cached (or
+ * documented) UART direction and enable level, then a generous wait for the
+ * first AT answer. Brute-forcing all four combinations at boot cost up to a
+ * minute per module and (worse) kept the SMS service from starting at all when
+ * one module was slow. Alternative combinations are only tried from the health
+ * monitor, which runs long after boot and only when a module stays silent
+ * across hardware resets. */
+#define MODEM_AT_BOOT_WAIT_MS 3000
+#define MODEM_BOOT_SETTLE_MS 9000
+#define MODEM_AT_PROBE_TRIES 2
+/* A module that a previous boot left powered answers within a second or two. */
+#define MODEM_RUNNING_PROBE_MS 1200
+#define MODEM_RUNNING_SETTLE_MS 2000
+/* An ML307 needs several seconds between power-on and the first AT answer, and
+ * how long depends on the SIM and the network scan. Power-cycling it again only
+ * restarts that wait, so poll one pin pair for a long window instead. */
+#define MODEM_FIRST_ANSWER_WINDOW_MS 30000
+#define MODEM_AT_PROBE_WINDOW_MS 12000
+#define MODEM_AT_PROBE_POLL_MS 500
+/* Cold SIM stack readiness after the module answered its first AT. */
+#define MODEM_SIM_READY_WINDOW_MS 10000
+#define MODEM_SIM_READY_POLL_MS 2000
+
+static bool modem_at_reachable(modem_t *m)
+{
+    uart_flush_input(m->uart);
+    for (int attempt = 0; attempt < MODEM_AT_PROBE_TRIES; attempt++) {
+        if (modem_cmd(m, "AT", NULL, 0, AT_SETUP_MS) == ESP_OK) return true;
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    return false;
+}
+
+/* Power-cycle the module once on the given map and wait up to window_ms for the
+ * first AT answer. */
+static bool modem_try_pin_map(modem_t *m, const modem_pin_t *base, bool swap, bool en_high,
+                              int window_ms)
+{
+    int tx = swap ? base->rx : base->tx;
+    int rx = swap ? base->tx : base->rx;
+    int idle = en_high ? 1 : 0;
+    modem_set_pins(m, tx, rx);
+    gpio_set_level(m->pin.rst, idle);
+    modem_power_cycle(m, idle);
+    vTaskDelay(pdMS_TO_TICKS(MODEM_AT_BOOT_WAIT_MS));
+    int64_t deadline = esp_timer_get_time() + (int64_t)window_ms * 1000;
+    while (!modem_at_reachable(m)) {
+        if (esp_timer_get_time() >= deadline) return false;
+        vTaskDelay(pdMS_TO_TICKS(MODEM_AT_PROBE_POLL_MS));
+    }
+    ESP_LOGW(TAG, "%s responds with TX=%d RX=%d EN idle level=%d%s", modem_name(m),
+             tx, rx, idle, swap ? " (TX/RX swapped)" : "");
+    return true;
+}
+
+static void modem_cache_pin_map(int idx, bool swap, bool en_high)
+{
+    board_pin_probe_t probe;
+    if (!board_pin_probe_load(&probe)) probe = (board_pin_probe_t){0};
+    uint8_t bit = (uint8_t)(1u << idx);
+    bool same = ((probe.valid_mask & bit) != 0) && (((probe.swap_mask >> idx) & 1u) != 0) == swap &&
+                (((probe.en_high_mask >> idx) & 1u) != 0) == en_high;
+    if (same) return;
+    probe.swap_mask = (uint8_t)(swap ? (probe.swap_mask | bit) : (probe.swap_mask & ~bit));
+    probe.en_high_mask = (uint8_t)(en_high ? (probe.en_high_mask | bit) : (probe.en_high_mask & ~bit));
+    probe.valid_mask = (uint8_t)(probe.valid_mask | bit);
+    board_pin_probe_save(&probe);
+}
+
+/* Bring one module up on the cached map (or the board header's documented map on
+ * a factory-fresh unit) and settle it. */
+static bool modem_bring_up(int idx)
+{
+    modem_t *m = &s_modems[idx];
+    const modem_pin_t *base = &MODEM_PINS[idx];
+    board_pin_probe_t probe;
+    if (!board_pin_probe_load(&probe)) probe = (board_pin_probe_t){0};
+    uint8_t bit = (uint8_t)(1u << idx);
+    bool cached = (probe.valid_mask & bit) != 0;
+    bool swap = cached && (((probe.swap_mask >> idx) & 1u) != 0);
+    bool en_high = cached ? (((probe.en_high_mask >> idx) & 1u) != 0)
+                          : (SMSF_MODEM_EN_IDLE_LEVEL != 0);
+    bool documented_high = SMSF_MODEM_EN_IDLE_LEVEL != 0;
+    /* A restarted MCU leaves the module powered and its SIM stack up. Probing it
+     * where it stands keeps the restart fast and avoids re-initialising the SIM
+     * (which costs tens of seconds and can report "SIM not ready" meanwhile). */
+    if (m->pin.tx == (swap ? base->rx : base->tx) && m->pin.rx == (swap ? base->tx : base->rx)) {
+        gpio_set_level(m->pin.rst, en_high);
+        vTaskDelay(pdMS_TO_TICKS(MODEM_RUNNING_PROBE_MS));
+        if (modem_at_reachable(m)) {
+            /* The module answers, but its SIM interface can be wedged from an
+             * earlier unclean reset; only a real power cycle clears that. Check
+             * the card before deciding to keep the module powered. */
+            char card[64] = {0};
+            bool sim_ready = modem_cmd(m, "AT+CPIN?", card, sizeof(card), AT_SIM_IDENTITY_MS) == ESP_OK &&
+                             strstr(card, "READY");
+            if (sim_ready) {
+                ESP_LOGI(TAG, "%s already answering, keeping it powered", modem_name(m));
+                modem_cache_pin_map(idx, swap, en_high);
+                vTaskDelay(pdMS_TO_TICKS(MODEM_RUNNING_SETTLE_MS));
+                return true;
+            }
+            ESP_LOGW(TAG, "%s answers but its SIM is not ready; power-cycling it", modem_name(m));
+        }
+    }
+    if (modem_try_pin_map(m, base, swap, en_high, MODEM_FIRST_ANSWER_WINDOW_MS)) {
+        modem_cache_pin_map(idx, swap, en_high);
+    } else if ((swap || en_high != documented_high) &&
+               modem_try_pin_map(m, base, false, documented_high, MODEM_AT_PROBE_WINDOW_MS)) {
+        /* A cached entry can be wrong: a module that was merely slow to answer
+         * when it was probed leaves a false result behind. Fall back to the
+         * documented map and overwrite the cache. */
+        ESP_LOGW(TAG, "%s: cached pin map did not answer, back on the documented map",
+                 modem_name(m));
+        modem_cache_pin_map(idx, false, documented_high);
+    } else {
+        return false;
+    }
+    /* Let the module finish booting its SIM stack before identity probing. */
+    vTaskDelay(pdMS_TO_TICKS(MODEM_BOOT_SETTLE_MS));
+    return true;
+}
+
+/* Last resort used by the health monitor: try the remaining UART direction and
+ * enable-level combinations, shortest wait first, and cache whatever answers. */
+static bool modem_reprobe_map(int idx)
+{
+    if (idx < 0 || idx >= MODEM_COUNT) return false;
+    modem_t *m = &s_modems[idx];
+    const modem_pin_t *base = &MODEM_PINS[idx];
+    board_pin_probe_t probe;
+    if (!board_pin_probe_load(&probe)) probe = (board_pin_probe_t){0};
+    uint8_t bit = (uint8_t)(1u << idx);
+    bool cached = (probe.valid_mask & bit) != 0;
+    bool swap_stored = cached && (((probe.swap_mask >> idx) & 1u) != 0);
+    bool high_stored = cached ? (((probe.en_high_mask >> idx) & 1u) != 0)
+                              : (SMSF_MODEM_EN_IDLE_LEVEL != 0);
+    const bool combos[4][2] = {
+        { swap_stored, high_stored },
+        { swap_stored, !high_stored },
+        { !swap_stored, high_stored },
+        { !swap_stored, !high_stored },
+    };
+    for (int c = 0; c < 4; c++) {
+        if (!modem_try_pin_map(m, base, combos[c][0], combos[c][1], MODEM_AT_PROBE_WINDOW_MS))
+            continue;
+        modem_cache_pin_map(idx, combos[c][0], combos[c][1]);
+        vTaskDelay(pdMS_TO_TICKS(MODEM_BOOT_SETTLE_MS));
+        resolve_slot_number(idx);
+        return true;
+    }
+    return false;
 }
 
 static void modems_boot_task(void *arg)
@@ -240,33 +405,40 @@ static void modems_boot_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    /* Reset the modules once after power-up; otherwise SIM detection may stall. */
+    /* Power-cycle both modules and probe the documented pin map; without a
+     * reset here the SIM stack may stall on a warm start. */
     for (int i = 0; i < MODEM_COUNT; i++) {
-        (void)modem_reset_hw(&s_modems[i]);
-    }
-    vTaskDelay(pdMS_TO_TICKS(12000));
-
-    for (int i = 0; i < MODEM_COUNT; i++) {
-        char resp[256] = {0};
-        esp_err_t link = ESP_FAIL;
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            link = modem_cmd(&s_modems[i], "AT", NULL, 0, AT_SETUP_MS);
-            if (link == ESP_OK) break;
-            if (attempt < 4) vTaskDelay(50);  /* Factory handshake delay in RTOS ticks. */
-        }
-        if (link != ESP_OK) {
+        if (!modem_bring_up(i)) {
             ESP_LOGW(TAG, "%s startup handshake unavailable; background recovery will retry",
                      modem_name(&s_modems[i]));
             continue;
         }
-        modem_cmd(&s_modems[i], "AT+CPIN?", resp, sizeof(resp), AT_SIM_IDENTITY_MS);
-        ESP_LOGI(TAG, "%s CPIN: %s", modem_name(&s_modems[i]), resp);
+        char resp[256] = {0};
+        /* The SIM stack becomes ready well after the first AT answer, and how
+         * long depends on the card and the network scan; poll instead of
+         * sampling once and failing the whole boot. A stale window costs boot
+         * time for every restart, so keep it short: slot_status_task and the
+         * health monitor redo the SIM work once the card is up. */
+        int64_t sim_deadline = esp_timer_get_time() + (int64_t)MODEM_SIM_READY_WINDOW_MS * 1000;
+        for (;;) {
+            memset(resp, 0, sizeof(resp));
+            modem_cmd(&s_modems[i], "AT+CPIN?", resp, sizeof(resp), AT_SIM_IDENTITY_MS);
+            ESP_LOGI(TAG, "%s CPIN: %s", modem_name(&s_modems[i]), resp);
+            if (strstr(resp, "READY") || esp_timer_get_time() >= sim_deadline) break;
+            vTaskDelay(pdMS_TO_TICKS(MODEM_SIM_READY_POLL_MS));
+        }
         memset(resp, 0, sizeof(resp));
         modem_cmd(&s_modems[i], "AT+CEREG?", resp, sizeof(resp), AT_REGISTRATION_MS);
         ESP_LOGI(TAG, "%s CEREG: %s", modem_name(&s_modems[i]), resp);
 
         resolve_slot_number(i);
     }
+
+    /* Start the monitors only now: they talk to the same UARTs, and a probe in
+     * flight would be desynced by a health AT transaction. */
+    health_set_reprobe(modem_reprobe_map);
+    health_start(s_modems);
+    net_health_start();
 
     esp_err_t sms_err = sms_init(s_modems);
     if (sms_err != ESP_OK) {
@@ -363,6 +535,61 @@ static void on_peer_learned(const char *open_id, const char *chat_id)
     ESP_LOGI(TAG, "peer persisted");
 }
 
+/* Everything that makes the device forward messages: modem workers, the Wi-Fi
+ * supervisor, health probes. Kept in one place because a low-RAM board starts it
+ * later than the console (see SMSF_DEFER_WORKERS_UNTIL_SETUP). */
+static void workers_start(void)
+{
+    feishu_set_cmd_cb(cmd_handle);
+    feishu_set_peer_cb(on_peer_learned);
+    wifi_preinit(); /* Initialize the driver only; net_task owns the first start. */
+    xTaskCreate(modems_boot_task, "modem_sms", SMSF_MODEM_TASK_STACK, NULL, 6, NULL);
+    xTaskCreate(slot_status_task, "slot_status", SMSF_SLOT_STATUS_TASK_STACK, NULL, 3, NULL);
+    xTaskCreate(net_task, "net", SMSF_NET_TASK_STACK, NULL, 4, &s_net_task);
+    ESP_LOGI(TAG, "forwarding workers started");
+}
+
+#if SMSF_DEFER_WORKERS_UNTIL_SETUP
+/* Without PSRAM the provisioning radio and the forwarding stack cannot share the
+ * internal RAM: BLE alone wants about half of the free heap. The setup therefore
+ * ends the moment the credentials are stored - the app is told the setup is
+ * complete, a short grace period lets it read one last status, and the device
+ * restarts into forwarding mode where Wi-Fi and Feishu get the whole heap. The
+ * PSRAM board keeps the original flow, where the app waits for a verified Wi-Fi
+ * plus Feishu session before the setup is committed. */
+#define SETUP_GRACE_MS 8000
+static void setup_wait_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (cfg_setup_done()) {
+            ESP_LOGI(TAG, "setup stored, starting the forwarding workers");
+            workers_start();
+            break;
+        }
+        const app_cfg_t *cfg = cfg_get();
+        if (cfg->wifi_ssid[0] && cfg->app_id[0] && cfg->app_secret[0] &&
+            cfg_commit_setup(cfg) == ESP_OK) {
+            ESP_LOGI(TAG, "setup saved, restarting into forwarding mode in %d ms", SETUP_GRACE_MS);
+            int64_t deadline = esp_timer_get_time() + (int64_t)SETUP_GRACE_MS * 1000;
+            while (ble_connected() && esp_timer_get_time() < deadline)
+                vTaskDelay(pdMS_TO_TICKS(200));
+            for (;;) {
+                if (!firmware_restart_reserve()) {
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    continue;
+                }
+                sms_spool_persist();
+                vTaskDelay(pdMS_TO_TICKS(200));
+                esp_restart();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    vTaskDelete(NULL);
+}
+#endif
+
 void app_main(void)
 {
     firmware_boot_check_start(lan_web_ready);
@@ -379,8 +606,13 @@ void app_main(void)
         s_boot_magic = BOOT_MAGIC;
         s_boot_fail = 0;
     }
+    /* A USB/JTAG reset is not a crash: it happens every time the host opens the
+     * CDC port, i.e. exactly when somebody is debugging the board. Counting it
+     * as a boot failure would drop the device into safe mode after three log
+     * captures. Only the resets the firmware did not ask for are failures. */
     bool intentional_reset = reset_reason == ESP_RST_SW || reset_reason == ESP_RST_EXT ||
-                             reset_reason == ESP_RST_DEEPSLEEP;
+                             reset_reason == ESP_RST_DEEPSLEEP || reset_reason == ESP_RST_USB ||
+                             reset_reason == ESP_RST_JTAG;
     if (intentional_reset) s_boot_fail = 0;
     else s_boot_fail++;
 
@@ -439,7 +671,7 @@ void app_main(void)
                (unsigned long)s_boot_fail);
     }
 
-    gpio_set_level(PIN_LED1, 1);
+    board_led_set(PIN_LED1, 1);
 
     for (int i = 0; i < MODEM_COUNT; i++) {
         s_identity_lock[i] = xSemaphoreCreateMutex();
@@ -451,10 +683,10 @@ void app_main(void)
 
     console_start(s_modems);
 
-    gpio_set_level(PIN_LED1, 0);
-    gpio_set_level(PIN_LED2, 1);
+    board_led_set(PIN_LED1, 0);
+    board_led_set(PIN_LED2, 1);
     vTaskDelay(pdMS_TO_TICKS(100));
-    gpio_set_level(PIN_LED2, 0);
+    board_led_set(PIN_LED2, 0);
 
     ESP_LOGI(TAG, "ready, type 'help' then 'pa'");
     cmd_init(s_modems);
@@ -463,16 +695,24 @@ void app_main(void)
     cmd_set_slot(0, cfg->slot_name[0], cfg->slot_num[0]);
     cmd_set_slot(1, cfg->slot_name[1], cfg->slot_num[1]);
     if (!s_safe_mode) {
-        feishu_set_cmd_cb(cmd_handle);
-        feishu_set_peer_cb(on_peer_learned);
-        wifi_preinit(); /* Initialize the driver only; net_task owns the first start. */
-        xTaskCreate(modems_boot_task, "modem_sms", 24576, NULL, 6, NULL);
-        xTaskCreate(slot_status_task, "slot_status", 4096, NULL, 3, NULL);
-        xTaskCreate(net_task, "net", 6144, NULL, 4, &s_net_task);
-        health_start(s_modems);
-        net_health_start();
+#if SMSF_DEFER_WORKERS_UNTIL_SETUP
+        if (cfg_setup_done()) {
+            workers_start();
+        } else if (xTaskCreate(setup_wait_task, "setup_wait", 3072, NULL, 3, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "cannot start the setup supervisor; workers stay off");
+        }
+#else
+        workers_start();
+#endif
     }
+#if SMSF_DEFER_WORKERS_UNTIL_SETUP
+    /* On the internal-RAM board Bluetooth is only the provisioning transport:
+     * once the setup is stored it is gone for good, so the 48 KiB it needs stays
+     * with Wi-Fi and TLS. A factory reset brings the provisioning mode back. */
+    if (!cfg_setup_done()) ble_start();
+#else
     ble_start();
+#endif
     if (storage_err == ESP_OK && rpc_err == ESP_OK && !s_safe_mode)
         firmware_boot_check_ready();
 }

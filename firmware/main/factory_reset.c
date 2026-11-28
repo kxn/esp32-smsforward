@@ -76,6 +76,11 @@ static esp_err_t restore_wifi(void)
     esp_err_t err = wifi_preinit();
     if (err == ESP_OK) err = esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     if (err == ESP_OK) err = esp_wifi_restore();
+    /* The driver was started only to drop the stored credentials. Give its RAM
+     * back: on a board without PSRAM the provisioning radio that starts right
+     * after a factory reset needs those tens of kilobytes. */
+    esp_err_t release = wifi_release();
+    if (err == ESP_OK) err = release;
     return err;
 }
 

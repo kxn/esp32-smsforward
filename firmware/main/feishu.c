@@ -6,6 +6,7 @@
 #include "feishu_retry_policy.h"
 #include "feishu_auth_policy.h"
 #include "feishu_media_policy.h"
+#include "smsf_mem.h"
 
 #include <stdio.h>
 #include <limits.h>
@@ -704,8 +705,7 @@ static bool media_generation_current(uint32_t generation)
 
 static char *media_alloc(size_t size)
 {
-    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : malloc(size);
+    return smsf_big_alloc(size);
 }
 
 esp_err_t feishu_send_media_parts(const char *parent_id,

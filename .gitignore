@@ -15,3 +15,5 @@ __pycache__/
 .env
 .env.*
 *.smsfw
+/firmware/sdkconfig.c3
+/firmware/sdkconfig.c3.old

@@ -4,7 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MMS_BODY_MAX (2u * 1024u * 1024u)
+#include "smsf_caps.h"
+
+/* Protocol limit and the size of the transient wire buffer. Both are smaller on
+ * the C3 board, which has no PSRAM to hold a multi-megabyte MMS. */
+#define MMS_BODY_MAX SMSF_MMS_BODY_MAX
 #define MMS_HTTP_OVERHEAD_MAX (64u * 1024u)
 
 typedef struct {

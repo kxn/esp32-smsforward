@@ -1,0 +1,96 @@
+menu "SMS Forward"
+
+    config SMSF_SPOOL_CAPACITY
+        int "Offline spool capacity (messages)"
+        range 2 4096
+        default 256 if IDF_TARGET_ESP32S3
+        default 4 if IDF_TARGET_ESP32C3
+        default 8
+        help
+            Number of SMS events kept while the upstream link is down. Every
+            slot costs roughly 8.6 KiB of RAM plus the same amount in the
+            "storage" FAT partition (the spool file is rewritten as a whole),
+            so the ESP32-C3 build with internal RAM only keeps a small window.
+
+    config SMSF_SPOOL_TEXT_MAX
+        int "Parked SMS text bytes per spool slot"
+        range 512 8448
+        default 8448 if IDF_TARGET_ESP32S3
+        default 1536 if IDF_TARGET_ESP32C3
+        default 8448
+        help
+            Text kept for one parked event. It has to hold a fully assembled
+            multipart SMS (up to 8448 bytes). The ESP32-C3 build only has
+            internal RAM, so it keeps a smaller window and truncates unusually
+            long notifications on a UTF-8 boundary instead of failing to park
+            the event at all.
+
+    config SMSF_MAP_STORE_CAPACITY
+        int "Message map capacity (records)"
+        range 16 4096
+        default 512 if IDF_TARGET_ESP32S3
+        default 32 if IDF_TARGET_ESP32C3
+        default 96
+        help
+            Number of SMS/Feishu message-id mappings kept in RAM and persisted
+            to /data/map.dat. Each record is a little over 400 bytes across the
+            four in-RAM tables, so this is the dominant static RAM consumer on
+            boards without PSRAM.
+
+    config SMSF_SMS_SEEN_CAP
+        int "Delivered-SMS journal capacity (records)"
+        range 32 4096
+        default 512 if IDF_TARGET_ESP32S3
+        default 64 if IDF_TARGET_ESP32C3
+        default 512
+        help
+            Ring of already forwarded SMS hashes, kept in RAM and mirrored to a
+            fixed-slot journal file. Eight bytes of static RAM per record, so the
+            board without PSRAM keeps a small window.
+
+    config SMSF_EVENT_DEDUP_SIZE
+        int "Feishu event de-duplication window (ids)"
+        range 8 1024
+        default 64 if IDF_TARGET_ESP32S3
+        default 16 if IDF_TARGET_ESP32C3
+        default 64
+        help
+            Number of recent Feishu event ids remembered so a redelivered event
+            is not answered twice. 80 static bytes per id.
+
+    config SMSF_MMS_BODY_MAX_KIB
+        int "Largest MMS body accepted (KiB)"
+        range 16 4096
+        default 2048 if IDF_TARGET_ESP32S3
+        default 96 if IDF_TARGET_ESP32C3
+        default 96
+        help
+            Size of the transient buffer used while decoding a WAP/MMS HTTP
+            response. The ESP32-S3 board allocates it from PSRAM. The ESP32-C3
+            board has no PSRAM, so a full-length MMS is rejected cleanly with a
+            log message instead of exhausting internal RAM.
+
+    config SMSF_MODEM_TASK_STACK
+        int "Modem worker task stack (bytes)"
+        range 4096 65536
+        default 24576 if IDF_TARGET_ESP32S3
+        default 6144 if IDF_TARGET_ESP32C3
+        default 16384
+        help
+            Stack of the task that owns both modems' AT command flow. The
+            ESP32-C3 build trades some headroom for internal RAM.
+
+    config SMSF_DEFER_WORKERS
+        bool "Start the forwarding workers only after the setup is stored"
+        default n if IDF_TARGET_ESP32S3
+        default y
+        help
+            The BLE provisioning host needs about 48 KiB of internal RAM, which
+            a board without PSRAM cannot spare next to the modem drivers, the
+            Wi-Fi driver and the TLS session. With this enabled the firmware
+            boots into "provisioning mode" (console plus BLE only), stores the
+            setup as soon as the credentials arrive and restarts into
+            forwarding mode, where Wi-Fi and Feishu own the whole heap.
+            Disable it on boards with PSRAM, where everything runs at once.
+
+endmenu

@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#define FEISHU_EVENT_DEDUP_SIZE 64
+#include "smsf_caps.h"
+
+#define FEISHU_EVENT_DEDUP_SIZE SMSF_EVENT_DEDUP_SIZE
 typedef struct { char ids[FEISHU_EVENT_DEDUP_SIZE][80]; unsigned next; } feishu_event_dedup_t;
 
 static inline bool feishu_event_dedup_contains(const feishu_event_dedup_t *cache, const char *id)

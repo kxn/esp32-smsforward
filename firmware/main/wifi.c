@@ -27,6 +27,7 @@ static const char *TAG = "wifi";
 static EventGroupHandle_t s_events;
 static SemaphoreHandle_t s_config_lock;
 static bool s_inited;
+static bool s_stack_ready;
 static bool s_started;
 static bool s_configured;
 static volatile bool s_time_synced;
@@ -102,22 +103,37 @@ static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *da
 
 static void netif_init_once(void)
 {
+    /* The stack (netif, event loop, handlers) lives for the whole boot; only the
+     * Wi-Fi driver itself can be released and brought back. See wifi_release(). */
+    if (!s_stack_ready) {
+        ESP_ERROR_CHECK(esp_netif_init());
+        ESP_ERROR_CHECK(esp_event_loop_create_default());
+        esp_netif_create_default_wifi_sta();
+        ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL));
+        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, NULL));
+        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, event_handler, NULL));
+        s_events = xEventGroupCreate();
+        s_config_lock = xSemaphoreCreateMutex();
+        s_stack_ready = true;
+    }
     if (s_inited) return;
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&ic));
     /* Keep the station associated while sleeping between AP beacons. This is
      * also IDF's default, but set it explicitly as part of the device policy. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, event_handler, NULL));
-    s_events = xEventGroupCreate();
-    s_config_lock = xSemaphoreCreateMutex();
     s_inited = true;
+}
+
+esp_err_t wifi_release(void)
+{
+    if (!s_inited) return ESP_OK;
+    esp_wifi_stop();
+    esp_err_t err = esp_wifi_deinit();
+    if (err != ESP_OK) return err;
+    s_inited = false;
+    return ESP_OK;
 }
 
 esp_err_t wifi_preinit(void)
