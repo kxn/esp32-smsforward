@@ -262,11 +262,34 @@ python ../tools/pack_update.py build-c3
 | Flash / PSRAM | 8 MB / 8 MB 八线 PSRAM | 4 MB / 无 |
 | 应用分区 | 双 OTA，各 0x1E0000 | 双 OTA，各 0x1D0000 |
 | 断网缓存 | 256 条，正文 8448 字节 | 4 条，正文 1536 字节 |
-| 号码归属地缓存 | 512 项 | 32 项 |
+| 消息映射表（短信↔飞书） | 512 条 | 32 条 |
+| 已发短信去重日志 | 512 条 | 64 条 |
+| 飞书事件去重窗口 | 64 个 | 16 个 |
 | 彩信正文上限 | 2 MB | 96 KB |
+| TLS 接收缓冲 | 16 KB | 8 KB |
 | 配网时序 | 连上 Wi‑Fi 和飞书后关闭蓝牙 | 存下配置后重启进转发模式 |
-| 空闲内部堆 | 约 150 KB | 约 27 KB |
+| 转发态空闲内部堆 | 约 150 KB | 约 36 KB |
+| 配网态空闲内部堆 | — | 约 55 KB |
 
 C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DRAM）、只装常用根证书、网页预压缩成 gzip、任务栈按实测高水位收紧。修改这些数值后请重新实测 `info` 里的可用内存。
+
+#### C3 的内存花在哪
+
+下表是 ESP32‑C3 转发态的实测占用（`info` 与 `tasks` 命令读数，2026‑11 实测）：
+
+| 部分 | 占用 | 说明 |
+| --- | --- | --- |
+| 启动后可用内部堆 | 142.5 KB | `heap_init` 完成、业务尚未初始化时 |
+| 两个 ML307A 模组驱动 | 23.0 KB | 每个约 11.5 KB：UART 环形缓冲（接收 1536 / 发送 512）、rx 任务 3 KB 栈、事件队列与 AT 缓冲 |
+| USB 控制台 | 11.2 KB | 8 KB 任务栈 + 2×1 KB USB‑Serial/JTAG 缓冲 |
+| Wi‑Fi + lwIP + netif | 36.2 KB | 驱动静态接收缓冲 4 条、管理缓冲 6、动态缓冲 8，lwIP 任务 2.5 KB 栈，socket 与 TCP 窗口 |
+| 业务任务栈合计 | 约 56 KB | modem_sms 6 KB、ring 6 KB、spool 6 KB、slot_status 4 KB、net 4 KB、health 3.5 KB、net_health 3.5 KB、concat 3 KB、sms_retry 3 KB、boot_ok 2 KB、两个模组 rx 各 3 KB |
+| 队列、信号量、索引、断网缓存 | 其余 | 断网缓存只在真有积压时分配，空闲时不占 |
+| **转发态空闲** | **约 36 KB** | 蓝牙不启动；TLS 握手时再临时占 8–16 KB |
+| TLS 握手峰值 | 8–16 KB | 接收 8 KB + 发送 4 KB + 证书链解析；握手结束后由 `MBEDTLS_DYNAMIC_BUFFER` 释放，所以是峰值不是常驻 |
+
+TLS 接收缓冲这里特意没有抠到 4 KB：TLS 一条记录必须整块放进接收缓冲，而证书链正好是一条记录。实测 `open.feishu.cn` 的 Certificate 消息是 3 710 字节、装在一个 3 727 字节的记录里，4 KB 只剩 369 字节余量，证书链一换就会握手失败（表现为 TLS 报错后无限重试）。8 KB 留了一整条链的余量，发送侧仍是 4 KB，因为本固件只上传小 JSON。
+
+内存是否真的紧张，看 `info` 里的 `heap min`（自开机以来的最低可用内部堆）：正常运行时它应明显高于 8 KB，握手窗口里短暂下探是正常的；如果它长期低于 4 KB 或者出现分配失败日志，就把 `SMSF_SPOOL_CAPACITY` 等缓存调小，或者换成 S3 板（PSRAM 上可以放 256 条缓存）。反过来，想要更多断网缓存也可以直接改 [main/Kconfig](firmware/main/Kconfig) 里的数值重新编译，代价是 TLS 握手余量。
 
 项目根目录下可运行 `python tools/test_host.py`（需要 GCC）和 `python tools/test_soak.py`。浏览器测试可用 `python -m pip install playwright`、`python -m playwright install chromium` 后运行 `python tools/test_web.py`。推送到 `main` 时 [.github/workflows/ci.yml](.github/workflows/ci.yml) 会自动跑这两套测试，改动了交付/恢复逻辑请先本地跑通。

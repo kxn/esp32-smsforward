@@ -118,6 +118,10 @@ static void cmd_info(void)
     printf("heap int : %lu free / %lu total\n",
            (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned long)heap_caps_get_total_size(MALLOC_CAP_INTERNAL));
+    /* Low-water mark since boot: a TLS handshake or a large MMS shows up here
+     * even after the buffers are released again. */
+    printf("heap min : %lu free (lowest since boot)\n",
+           (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 #if CONFIG_SPIRAM
     printf("heap psram: %lu free\n", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 #endif

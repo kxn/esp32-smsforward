@@ -50,10 +50,16 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880
 CONFIG_LWIP_TCP_WND_DEFAULT=2880
 
 # TLS record buffers default to 16 KiB in each direction (~32 KiB per session).
-# 4 KiB is enough for the Feishu websocket and halves the handshake footprint;
-# the dynamic-buffer option releases the handshake buffers as soon as the
-# session is up.
-CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096
+# The receive side must hold one complete record, and a certificate chain is one
+# record: open.feishu.cn sends a 3 710-byte Certificate message (leaf + RapidSSL
+# intermediate + DigiCert root, measured 2026-11) in a single 3 727-byte record,
+# so 4 KiB would pass today with only 369 bytes of margin and would break the
+# handshake after any intermediate rotation. 8 KiB keeps a whole chain plus a
+# normal JSON event with room to spare. Sending stays at 4 KiB because this
+# firmware only uploads small JSON bodies.
+# MBEDTLS_DYNAMIC_BUFFER releases these buffers as soon as the handshake is
+# done, so the extra 4 KiB is a handshake peak, not a permanent cost.
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 
