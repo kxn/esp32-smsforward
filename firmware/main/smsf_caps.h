@@ -143,9 +143,10 @@
 #define SMSF_LAZY_CONSOLE 1
 #endif
 
-/* Both boards carry the same two slots, and the status poller only formats AT
- * replies, so one size fits both. */
-#define SMSF_SLOT_STATUS_TASK_STACK 3072
+/* Both boards carry the same two slots. The poller parses AT replies and builds
+ * the SIM identity strings, and a C3 run with 3 KiB overflowed in it, so this
+ * stays at the size that was measured to hold. */
+#define SMSF_SLOT_STATUS_TASK_STACK 4096
 
 /* Bring-up sequencing for a board whose heap cannot hold everything at once.
  *
