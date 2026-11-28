@@ -74,13 +74,34 @@ menu "SMS Forward"
         int "Modem worker task stack (bytes)"
         range 4096 65536
         default 24576 if IDF_TARGET_ESP32S3
-        default 6144 if IDF_TARGET_ESP32C3
+        default 5120 if IDF_TARGET_ESP32C3
         default 16384
         help
             Stack of the task that owns both modems' AT command flow. The
             ESP32-C3 build trades some headroom for internal RAM.
 
-    config SMSF_DEFER_WORKERS
+    config SMSF_FEISHU_WS
+    bool "Keep a Feishu websocket connection for remote commands"
+    default y if IDF_TARGET_ESP32S3
+    default n
+    help
+        The websocket carries the Feishu-to-SMS direction and the health
+        notices. A live session on the ESP32-C3 holds about 50 KiB of internal
+        RAM, which is more than the two modems and the SMS service need
+        together, so the C3 build forwards incoming SMS over plain HTTPS
+        requests and leaves remote commands to the PSRAM board.
+
+    config SMSF_FEISHU_POLL_SECONDS
+    int "Seconds between two Feishu command polls"
+    default 15
+    range 5 300
+    help
+        Without a websocket the firmware asks the bot's direct chat for new
+        messages on this interval, so it is also the worst-case command
+        latency. Each poll costs one HTTPS request, which on a board without
+        PSRAM is a ~30 KiB TLS handshake peak.
+
+config SMSF_DEFER_WORKERS
         bool "Start the forwarding workers only after the setup is stored"
         default n if IDF_TARGET_ESP32S3
         default y

@@ -17,6 +17,7 @@
 #include "esp_log.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
+#include "smsf_caps.h"
 #include "esp_timer.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
@@ -32,6 +33,9 @@ static const char *TAG = "feishu";
 #define TOKEN_PATH "/open-apis/auth/v3/tenant_access_token/internal"
 #define MSG_PATH "/open-apis/im/v1/messages"
 #define WS_ENDPOINT_PATH "/callback/ws/endpoint"
+/* Feishu's endpoint JSON is a few hundred bytes; 4 KiB leaves room for the
+ * websocket URL and ClientConfig on top of the envelope. */
+#define HTTP_JSON_BODY_MAX 4096
 
 static feishu_cfg_t s_cfg;
 static bool s_cfg_initialized;
@@ -185,7 +189,7 @@ static void ws_note_session_ended(uint32_t epoch)
 /* One outbound slot per queued event plus room for control frames; both queues
  * exist so that no caller ever blocks on the WebSocket task. */
 #define WS_TX_QUEUE_DEPTH WS_EVENT_QUEUE_DEPTH
-#define FEISHU_EVENT_TASK_STACK_BYTES 16384
+#define FEISHU_EVENT_TASK_STACK_BYTES SMSF_FEISHU_EVENT_TASK_STACK
 #define FEISHU_EVENT_STACK_WARN_BYTES 1536
 /* The event id has to survive the queue so the dedup entry can be written after
  * the event is handled; 80 matches feishu_event_dedup_t. */
@@ -210,20 +214,40 @@ static void learn_peer_for_generation(const char *open_id, const char *chat_id,
 
 /* ---------------- HTTP ---------------- */
 
-static esp_err_t http_json(const char *url, const char *auth, const char *body,
-                           char **out, int *status_out)
+static esp_err_t http_request(const char *url, const char *auth,
+                              esp_http_client_method_t method, const char *body,
+                              char **out, int *status_out)
 {
-    if (!url || !body || strlen(body) > INT_MAX) return ESP_ERR_INVALID_ARG;
+    if (!url) return ESP_ERR_INVALID_ARG;
+    if (body && strlen(body) > INT_MAX) return ESP_ERR_INVALID_ARG;
     esp_http_client_config_t cfg = {
         .url = url,
-        .method = HTTP_METHOD_POST,
+        .method = method,
         .timeout_ms = 10000,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .buffer_size = 2048,
-        .buffer_size_tx = 2048,
+        /* The endpoint request is a ~180-byte JSON body and the reply is a few
+         * hundred bytes; 1 KiB each is generous and keeps 2 KiB out of the
+         * handshake's way. */
+        .buffer_size = 1024,
+        .buffer_size_tx = 1024,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return ESP_ERR_NO_MEM;
+
+    /* Reserve the response buffer before the TLS context exists: on a board
+     * without PSRAM the handshake needs a contiguous 8 KiB for its receive
+     * buffer, and by the time the session is up the largest free block is
+     * already much smaller than the heap total.  Allocating the body buffer
+     * after the handshake used to fail with a silent *out == NULL. */
+    char *buf = calloc(1, HTTP_JSON_BODY_MAX);
+    if (!buf) {
+        ESP_LOGW(TAG, "no room for a %d-byte response buffer (%u free, %u contiguous)",
+                 HTTP_JSON_BODY_MAX,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        esp_http_client_cleanup(c);
+        return ESP_ERR_NO_MEM;
+    }
 
     esp_http_client_set_header(c, "Content-Type", "application/json; charset=utf-8");
     if (auth && auth[0]) {
@@ -231,15 +255,16 @@ static esp_err_t http_json(const char *url, const char *auth, const char *body,
         snprintf(hdr, sizeof(hdr), "Bearer %s", auth);
         esp_http_client_set_header(c, "Authorization", hdr);
     }
-    esp_http_client_set_post_field(c, body, (int)strlen(body));
+    esp_http_client_set_post_field(c, body, body ? (int)strlen(body) : 0);
 
-    esp_err_t err = esp_http_client_open(c, (int)strlen(body));
+    esp_err_t err = esp_http_client_open(c, body ? (int)strlen(body) : 0);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "http open failed: %s (%s)", esp_err_to_name(err), url);
         esp_http_client_cleanup(c);
+        free(buf);
         return err;
     }
-    size_t body_remaining = strlen(body);
+    size_t body_remaining = body ? strlen(body) : 0;
     const char *body_cursor = body;
     while (body_remaining) {
         int chunk = body_remaining > 1024 ? 1024 : (int)body_remaining;
@@ -248,6 +273,7 @@ static esp_err_t http_json(const char *url, const char *auth, const char *body,
             ESP_LOGW(TAG, "http write failed (%s)", url);
             esp_http_client_close(c);
             esp_http_client_cleanup(c);
+            free(buf);
             return ESP_FAIL;
         }
         body_cursor += written;
@@ -258,22 +284,20 @@ static esp_err_t http_json(const char *url, const char *auth, const char *body,
         ESP_LOGW(TAG, "http headers failed (%s)", url);
         esp_http_client_close(c);
         esp_http_client_cleanup(c);
+        free(buf);
         return ESP_FAIL;
     }
     int status = esp_http_client_get_status_code(c);
     if (status_out) *status_out = status;
     if (status < 200 || status >= 300) ESP_LOGW(TAG, "http status %d (%s)", status, url);
 
-    char *buf = calloc(1, 8192);
     int total = 0;
-    if (buf) {
-        while (total < 8191) {
-            int n = esp_http_client_read(c, buf + total, 8191 - total);
-            if (n <= 0) break;
-            total += n;
-        }
-        buf[total] = 0;
+    while (total < HTTP_JSON_BODY_MAX - 1) {
+        int n = esp_http_client_read(c, buf + total, HTTP_JSON_BODY_MAX - 1 - total);
+        if (n <= 0) break;
+        total += n;
     }
+    buf[total] = 0;
     (void)hdr_len;
     esp_http_client_close(c);
     esp_http_client_cleanup(c);
@@ -283,6 +307,9 @@ static esp_err_t http_json(const char *url, const char *auth, const char *body,
 }
 
 /* ---------------- token ---------------- */
+
+static esp_err_t http_json(const char *url, const char *auth, const char *body,
+                           char **out, int *status_out);
 
 static esp_err_t token_refresh_locked(const char *app_id, const char *app_secret)
 {
@@ -578,6 +605,12 @@ static bool media_json_key(char *json, int status, const char *key, char *out, s
     if (ok) strlcpy(out, item->valuestring, out_len);
     if (root) cJSON_Delete(root);
     return ok;
+}
+
+static esp_err_t http_json(const char *url, const char *auth, const char *body,
+                           char **out, int *status_out)
+{
+    return http_request(url, auth, HTTP_METHOD_POST, body, out, status_out);
 }
 
 static esp_err_t media_upload(const char *url, const char *token,
@@ -953,6 +986,212 @@ static void handle_event_payload(const uint8_t *payload, size_t payload_len, uin
     cJSON_Delete(j);
 }
 
+
+#if !SMSF_FEISHU_WS
+/* Boards without PSRAM cannot hold the websocket: the session plus its event
+ * tasks need about 39 KiB of internal RAM, which is more than the two modems
+ * (15 KiB) and the SMS service (7 KiB) together, while the forwarding POST that
+ * fires on every received SMS needs a ~30 KiB handshake peak of its own. So the
+ * same inbound path is driven by a poll instead: fetch the messages that arrived
+ * in the bot's direct chat since the last round, rebuild the event the websocket
+ * would have delivered, and hand it to the same handler. Commands, reply
+ * threading and peer learning therefore behave identically on both boards, with
+ * a few seconds of extra latency and no idle RAM cost. */
+#define POLL_CHATS_PATH "/open-apis/im/v1/chats"
+#define POLL_MSG_PATH   "/open-apis/im/v1/messages"
+#define POLL_PAGE_SIZE  10
+#define POLL_LOOKBACK_S 300
+
+static int64_t s_poll_since;      /* unix seconds; 0 = start from now - lookback */
+static volatile bool s_poll_busy;
+
+static void poll_snapshot(char *app_id, size_t app_id_len, char *app_secret, size_t secret_len,
+                          char *chat_id, size_t chat_len, uint32_t *generation)
+{
+    if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(app_id, s_cfg.app_id, app_id_len);
+    strlcpy(app_secret, s_cfg.app_secret, secret_len);
+    strlcpy(chat_id, s_cfg.chat_id, chat_len);
+    *generation = s_cfg_generation;
+    if (s_lock) xSemaphoreGive(s_lock);
+}
+
+/* Until a peer is learned there is nothing to read, and the direct chat with the
+ * bot is the only conversation this firmware talks to, so ask for it once. */
+static bool poll_find_direct_chat(const char *token, char *chat_out, size_t chat_len)
+{
+    char url[256];
+    snprintf(url, sizeof(url), API_BASE POLL_CHATS_PATH "?page_size=10");
+    char *resp = NULL;
+    int status = 0;
+    if (http_request(url, token, HTTP_METHOD_GET, NULL, &resp, &status) != ESP_OK || !resp) {
+        free(resp);
+        return false;
+    }
+    cJSON *j = cJSON_Parse(resp);
+    free(resp);
+    if (!j) return false;
+    bool found = false;
+    cJSON *data = cJSON_GetObjectItem(j, "data");
+    cJSON *items = data ? cJSON_GetObjectItem(data, "items") : NULL;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, items) {
+        cJSON *mode = cJSON_GetObjectItem(it, "chat_mode");
+        cJSON *cid = cJSON_GetObjectItem(it, "chat_id");
+        if (!cJSON_IsString(cid)) continue;
+        if (!cJSON_IsString(mode) || strcmp(mode->valuestring, "p2p") != 0) continue;
+        strlcpy(chat_out, cid->valuestring, chat_len);
+        found = true;
+        break;
+    }
+    cJSON_Delete(j);
+    return found;
+}
+
+static TaskHandle_t s_poll_task;
+
+static void poll_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        esp_err_t err = feishu_poll();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGI(TAG, "poll: %s", esp_err_to_name(err));
+        }
+    }
+}
+
+esp_err_t feishu_poll_kick(void)
+{
+    if (!s_poll_task) {
+        if (xTaskCreate(poll_task, "fs_poll", SMSF_FEISHU_POLL_TASK_STACK, NULL, 4,
+                        &s_poll_task) != pdPASS) {
+            s_poll_task = NULL;
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    xTaskNotifyGive(s_poll_task);
+    return ESP_OK;
+}
+
+esp_err_t feishu_poll(void)
+{
+    if (!s_cmd_cb || s_poll_busy) return ESP_ERR_INVALID_STATE;
+    s_poll_busy = true;
+
+    char app_id[sizeof(s_cfg.app_id)], app_secret[sizeof(s_cfg.app_secret)];
+    char chat_id[sizeof(s_cfg.chat_id)];
+    uint32_t generation = 0;
+    poll_snapshot(app_id, sizeof(app_id), app_secret, sizeof(app_secret),
+                  chat_id, sizeof(chat_id), &generation);
+    char token[256];
+    esp_err_t result = ESP_OK;
+    if (!app_id[0] || !app_secret[0] ||
+        !token_get(token, sizeof(token), false, app_id, app_secret)) {
+        s_poll_busy = false;
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!chat_id[0] && !poll_find_direct_chat(token, chat_id, sizeof(chat_id))) {
+        s_poll_busy = false;
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    const int64_t now_s = esp_timer_get_time() / 1000000;
+    int64_t since = s_poll_since ? s_poll_since : now_s - POLL_LOOKBACK_S;
+    if (since < 0) since = 0;
+
+    char url[512];
+    snprintf(url, sizeof(url), API_BASE POLL_MSG_PATH
+             "?container_id_type=chat&container_id=%s&start_time=%lld&page_size=%d"
+             "&sort_type=ByCreateTimeAsc",
+             chat_id, (long long)since, POLL_PAGE_SIZE);
+    char *resp = NULL;
+    int status = 0;
+    if (http_request(url, token, HTTP_METHOD_GET, NULL, &resp, &status) != ESP_OK || !resp) {
+        free(resp);
+        s_poll_busy = false;
+        return ESP_FAIL;
+    }
+    cJSON *j = cJSON_Parse(resp);
+    free(resp);
+    if (!j) {
+        s_poll_busy = false;
+        return ESP_FAIL;
+    }
+
+    int64_t newest = 0;
+    cJSON *data = cJSON_GetObjectItem(j, "data");
+    cJSON *items = data ? cJSON_GetObjectItem(data, "items") : NULL;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, items) {
+        cJSON *mid = cJSON_GetObjectItem(it, "message_id");
+        cJSON *mtype = cJSON_GetObjectItem(it, "msg_type");
+        cJSON *body = cJSON_GetObjectItem(it, "body");
+        cJSON *content = body ? cJSON_GetObjectItem(body, "content") : NULL;
+        cJSON *sender = cJSON_GetObjectItem(it, "sender");
+        cJSON *sid = sender ? cJSON_GetObjectItem(sender, "id") : NULL;
+        cJSON *stype = sender ? cJSON_GetObjectItem(sender, "sender_type") : NULL;
+        cJSON *ctime = cJSON_GetObjectItem(it, "create_time");
+        if (cJSON_IsString(ctime)) {
+            const int64_t ts = strtoll(ctime->valuestring, NULL, 10);
+            if (ts > newest) newest = ts;
+        }
+        /* Our own replies are messages too: never run them as commands. */
+        if (cJSON_IsString(stype) && strcmp(stype->valuestring, "user") != 0) continue;
+        if (!cJSON_IsString(mid) || !cJSON_IsString(content) || !cJSON_IsString(sid)) continue;
+        if (feishu_event_dedup_contains(&s_event_dedup, mid->valuestring)) continue;
+        const bool is_text = cJSON_IsString(mtype) && strcmp(mtype->valuestring, "text") == 0;
+        if (is_text) {
+            cJSON *ev = cJSON_CreateObject();
+            cJSON *hdr = ev ? cJSON_CreateObject() : NULL;
+            cJSON *evt = hdr ? cJSON_CreateObject() : NULL;
+            cJSON *snd = evt ? cJSON_CreateObject() : NULL;
+            cJSON *sidj = snd ? cJSON_CreateObject() : NULL;
+            cJSON *msg = sidj ? cJSON_CreateObject() : NULL;
+            if (!msg) {
+                cJSON_Delete(ev); cJSON_Delete(hdr); cJSON_Delete(evt);
+                cJSON_Delete(snd); cJSON_Delete(sidj);
+                continue;
+            }
+            cJSON_AddStringToObject(hdr, "event_type", "im.message.receive_v1");
+            cJSON_AddStringToObject(sidj, "open_id", sid->valuestring);
+            cJSON_AddItemToObject(snd, "sender_id", sidj);
+            cJSON_AddStringToObject(snd, "sender_type", "user");
+            cJSON_AddStringToObject(msg, "message_id", mid->valuestring);
+            cJSON_AddStringToObject(msg, "chat_id", chat_id);
+            cJSON_AddStringToObject(msg, "chat_type", "p2p");
+            cJSON_AddStringToObject(msg, "message_type", "text");
+            cJSON_AddStringToObject(msg, "content", content->valuestring);
+            cJSON_AddItemToObject(evt, "sender", snd);
+            cJSON_AddItemToObject(evt, "message", msg);
+            cJSON_AddItemToObject(ev, "header", hdr);
+            cJSON_AddItemToObject(ev, "event", evt);
+            char *bytes = cJSON_PrintUnformatted(ev);
+            cJSON_Delete(ev);
+            if (bytes) {
+                handle_event_payload((const uint8_t *)bytes, strlen(bytes), generation);
+                free(bytes);
+            } else {
+                result = ESP_ERR_NO_MEM;
+            }
+        }
+        /* Remember everything we looked at, so the next round does not fetch and
+         * re-examine the same backlog page after page. */
+        feishu_event_dedup_remember(&s_event_dedup, mid->valuestring);
+    }
+    cJSON_Delete(j);
+    if (newest >= since) s_poll_since = newest + 1;
+    s_poll_busy = false;
+    return result;
+}
+#else
+/* The websocket boards receive commands directly; the manual poll command exists
+ * on both builds so the console help text stays identical. */
+esp_err_t feishu_poll_kick(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t feishu_poll(void) { return ESP_ERR_NOT_SUPPORTED; }
+#endif
+
 static void event_worker(void *arg)
 {
     (void)arg;
@@ -1232,7 +1471,9 @@ esp_err_t feishu_ws_start(void)
         s_event_q = xQueueCreate(WS_EVENT_QUEUE_DEPTH, sizeof(ws_job_t));
         if (s_event_q && xTaskCreate(event_worker, "fs_event", FEISHU_EVENT_TASK_STACK_BYTES,
                                      NULL, 5, &s_event_task) != pdPASS) {
-            ESP_LOGE(TAG, "fs_event task creation failed");
+            ESP_LOGE(TAG, "fs_event task creation failed (%u B stack, %u B free)",
+                     (unsigned)FEISHU_EVENT_TASK_STACK_BYTES,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
             vQueueDelete(s_event_q);
             s_event_q = NULL;
             s_event_task = NULL;
@@ -1342,10 +1583,10 @@ esp_err_t feishu_ws_start(void)
     esp_websocket_client_config_t wcfg = {
         .uri = url_local,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .buffer_size = 8192,
+        .buffer_size = SMSF_FEISHU_WS_BUFFER,
         /* The event handler runs on this very task (no separate event task), so
          * the stack has to cover TLS + cJSON + logging. */
-        .task_stack = 8192,
+        .task_stack = SMSF_FEISHU_WS_TASK_STACK,
         .task_name = "ws_client",
         .network_timeout_ms = 10000,
         .reconnect_timeout_ms = 5000,
@@ -1461,6 +1702,16 @@ int64_t feishu_ws_connected_age_ms(void)
     if (!s_ws_connected || since <= 0) return -1;
     int64_t now = esp_timer_get_time() / 1000;
     return now > since ? now - since : 0;
+}
+
+bool feishu_online(void)
+{
+    if (!feishu_configured()) return false;
+#if SMSF_FEISHU_WS
+    return feishu_ws_connected() && feishu_ws_alive();
+#else
+    return true;
+#endif
 }
 
 bool feishu_ws_alive(void)

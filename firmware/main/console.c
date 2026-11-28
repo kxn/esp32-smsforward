@@ -341,7 +341,9 @@ static void cmd_fset(const char *args)
     strlcpy(cfg.open_id, c->open_id, sizeof(cfg.open_id));
     strlcpy(cfg.chat_id, c->chat_id, sizeof(cfg.chat_id));
     feishu_init(&cfg);
+#if SMSF_FEISHU_WS
     if (wifi_connected() && time_synced()) feishu_ws_start();
+#endif
     printf("\nfeishu configured & saved: %s\n", id);
 }
 
@@ -446,6 +448,7 @@ static void cmd_help(void)
            "powercycle <槽> [ms]      把该槽模组断电重启，默认 3000 ms\n"
            "baud <槽> <rate>          改该槽串口波特率\n"
            "raw <槽> <秒>             打印该槽收到的原始字节\n"
+           "fpoll           手动跑一次飞书收信轮询（无常驻长连接的板子用）\n"
            "\n");
 }
 
@@ -536,8 +539,16 @@ static void handle_line(char *line)
     } else if (!strncmp(line, "fcfg ", 5)) {
         cmd_fset(line + 5);
     } else if (!strcmp(line, "wsstart")) {
+#if SMSF_FEISHU_WS
         esp_err_t e = feishu_ws_start();
         printf("\nwsstart: %s\n", esp_err_to_name(e));
+#else
+        printf("\nwsstart: not built in (CONFIG_SMSF_FEISHU_WS is off)\n");
+#endif
+    } else if (!strcmp(line, "fpoll")) {
+        /* One manual round of the inbound Feishu poll (no-op on boards with a
+         * websocket), useful to see whether the bot's chat is reachable. */
+        printf("\nfpoll: %s\n", esp_err_to_name(feishu_poll_kick()));
     } else if (!strcmp(line, "wsstop")) {
         feishu_ws_stop();
         printf("\nws stopped\n");
@@ -549,6 +560,7 @@ static void handle_line(char *line)
         cmd_pdudec(line + 7);
     } else if (!strncmp(line, "pdusub ", 7)) {
         cmd_pdusub(line + 7);
+        fflush(stdout);
     } else if (!strcmp(line, "tasks")) {
         cmd_tasks();
     } else if (!strncmp(line, "pset ", 5)) {
@@ -655,9 +667,16 @@ static void console_task(void *arg)
     }
 }
 
-void console_start(modem_t *modems)
+static bool s_console_up;
+
+/* The task stack and the two USB buffers are the single largest block of RAM
+ * this firmware spends on something that is only useful while somebody is
+ * sitting in front of the board.  On the PSRAM board they are paid up front;
+ * on the C3 the driver and the task are created the first time a USB host
+ * actually connects, which keeps ~11 KiB free for TLS when the board runs
+ * headless. */
+static esp_err_t console_up(void)
 {
-    s_modems = modems;
     usb_serial_jtag_driver_config_t cfg = {
         .tx_buffer_size = SMSF_CONSOLE_TX_BUF,
         .rx_buffer_size = SMSF_CONSOLE_RX_BUF,
@@ -665,6 +684,41 @@ void console_start(modem_t *modems)
     esp_err_t err = usb_serial_jtag_driver_install(&cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "usb_serial_jtag_driver_install failed: %s", esp_err_to_name(err));
+        return err;
     }
-    xTaskCreate(console_task, "console", SMSF_CONSOLE_TASK_STACK, NULL, 5, NULL);
+    if (xTaskCreate(console_task, "console", SMSF_CONSOLE_TASK_STACK, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "console task creation failed");
+        usb_serial_jtag_driver_uninstall();
+        return ESP_ERR_NO_MEM;
+    }
+    s_console_up = true;
+    ESP_LOGI(TAG, "usb console attached");
+    return ESP_OK;
+}
+
+#if SMSF_LAZY_CONSOLE
+static void console_watch_task(void *arg)
+{
+    (void)arg;
+    while (!s_console_up) {
+        if (usb_serial_jtag_is_connected() && console_up() != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    vTaskDelete(NULL);
+}
+#endif
+
+void console_start(modem_t *modems)
+{
+    s_modems = modems;
+#if SMSF_LAZY_CONSOLE
+    if (xTaskCreate(console_watch_task, "console_w", 2560, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "cannot watch the usb console; running headless");
+    }
+#else
+    console_up();
+#endif
 }

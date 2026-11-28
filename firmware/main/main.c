@@ -9,6 +9,7 @@
 #include "esp_flash.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -398,12 +399,27 @@ static bool modem_reprobe_map(int idx)
     return false;
 }
 
+/* On a board without PSRAM a full TLS handshake needs about 30 KiB of transient
+ * heap and bringing the two modems up peaks at about 23 KiB. Both fit into the
+ * roughly 60 KiB that is free before either starts, but not at the same time, so
+ * the modem bring-up waits for the websocket to be up (or for this deadline). */
+static volatile bool s_feishu_online;
+#define MODEM_WAIT_FOR_LINK_MS 25000
+
 static void modems_boot_task(void *arg)
 {
     (void)arg;
     if (s_safe_mode) {
         vTaskDelete(NULL);
         return;
+    }
+    /* Give the Feishu handshake the heap first: it is the largest transient
+     * allocation in the firmware, and the AT pin probing below is the second. */
+    {
+        const int64_t deadline = esp_timer_get_time() + (int64_t)MODEM_WAIT_FOR_LINK_MS * 1000;
+        while (!s_feishu_online && esp_timer_get_time() < deadline) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
     }
     /* Power-cycle both modules and probe the documented pin map; without a
      * reset here the SIM stack may stall on a warm start. */
@@ -440,7 +456,18 @@ static void modems_boot_task(void *arg)
     health_start(s_modems);
     net_health_start();
 
-    esp_err_t sms_err = sms_init(s_modems);
+    /* The SMS workers are the last big allocation on this board and they land
+     * right after two modem bring-ups and a TLS handshake, so give the heap a
+     * few seconds to settle instead of disabling SMS for the whole session. */
+    esp_err_t sms_err = ESP_FAIL;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        sms_err = sms_init(s_modems);
+        if (sms_err == ESP_OK) break;
+        if (sms_err != ESP_ERR_NO_MEM) break;
+        ESP_LOGW(TAG, "SMS service waiting for heap: %s, %u B free",
+                 esp_err_to_name(sms_err), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
     if (sms_err != ESP_OK) {
         ESP_LOGE(TAG, "SMS service init failed: %s; boot not marked healthy", esp_err_to_name(sms_err));
         vTaskDelete(NULL);
@@ -465,6 +492,10 @@ static void net_task(void *arg)
     int64_t lan_start_retry_at = 0;
     uint32_t wifi_start_retry_ms = 1000;
     uint32_t lan_start_retry_ms = 1000;
+    /* The management server costs about 9 KiB of heap; let the Feishu handshake
+     * have that memory first and only expose the web UI once the link is up (or
+     * when it is clearly not going to come up and the UI is the only way in). */
+    const int64_t lan_deadline_us = esp_timer_get_time() + 60000000;
     while (1) {
         const app_cfg_t *cfg = cfg_get();
         int64_t now = esp_timer_get_time() / 1000;
@@ -488,7 +519,10 @@ static void net_task(void *arg)
                     ? wifi_start_retry_ms * 2 : 30000;
             }
         }
-        if (has_ip && !lan_started && now >= lan_start_retry_at) {
+        const bool online = has_ip && time_synced() && feishu_online();
+        const bool lan_allowed = (online || !feishu_configured() ||
+                                  esp_timer_get_time() >= lan_deadline_us);
+        if (has_ip && lan_allowed && !lan_started && now >= lan_start_retry_at) {
             esp_err_t web_err = lan_web_start();
             if (web_err == ESP_OK) {
                 lan_started = true;
@@ -500,22 +534,34 @@ static void net_task(void *arg)
             }
         }
         if (has_ip && !ntp_started) { sntp_start(); ntp_started = true; }
-        bool online = has_ip && time_synced() && feishu_ws_connected();
-        if (has_ip && time_synced() && feishu_configured() && !feishu_ws_connected() && now >= fs_retry_at) {
+#if SMSF_FEISHU_WS
+        if (has_ip && time_synced() && feishu_configured() &&
+            !feishu_ws_connected() && now >= fs_retry_at) {
             esp_err_t e = feishu_ws_start();
             fs_retry_at = now + (e == ESP_OK ? 5000 : 8000);
         }
-        bool setup_done = cfg_setup_done();
+#else
+        /* Without the websocket the bot's chat is polled; the interval is the
+         * command latency on this board. */
+        if (has_ip && time_synced() && feishu_configured() && now >= fs_retry_at) {
+            esp_err_t e = feishu_poll_kick();
+            fs_retry_at = now + (e == ESP_OK ? SMSF_FEISHU_POLL_MS : 30000);
+        }
+#endif
+#if SMSF_FEISHU_WS
+        const bool setup_done = cfg_setup_done();
         if (ble_lifecycle_can_complete(setup_done, has_ip, feishu_ws_connected()) &&
             rpc_complete_setup()) {
             ESP_LOGI(TAG, "Wi-Fi and authenticated Feishu websocket are online; closing BLE setup");
             ble_lockdown();
         }
+#endif
         if (online && !was_online) {
             sms_retry_pending();
             sms_spool_notify();
         }
         was_online = online;
+        s_feishu_online = online;
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000))) {
             fs_retry_at = 0;
             wifi_start_retry_at = 0;

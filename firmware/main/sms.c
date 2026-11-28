@@ -1054,8 +1054,8 @@ esp_err_t sms_init(modem_t *modems)
     if (!sms_seen_init(&s_seen, "/data/sms_seen.dat")) return ESP_FAIL;
     sms_spool_set_send_fn(spool_send_entry);
     if (xTaskCreate(ring_task, "ring", SMSF_SMS_RING_TASK_STACK, NULL, 9, NULL) != pdPASS ||
-        xTaskCreate(concat_timer_task, "concat", 3072, NULL, 5, NULL) != pdPASS ||
-        xTaskCreate(sms_retry_task, "sms_retry", 3072, NULL, 2, NULL) != pdPASS) {
+        xTaskCreate(concat_timer_task, "concat", SMSF_SMS_TIMER_TASK_STACK, NULL, 5, NULL) != pdPASS ||
+        xTaskCreate(sms_retry_task, "sms_retry", SMSF_SMS_TIMER_TASK_STACK, NULL, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "required SMS worker creation failed");
         return ESP_ERR_NO_MEM;
     }

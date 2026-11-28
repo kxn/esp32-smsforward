@@ -33,6 +33,11 @@ typedef struct {
     char chat_id[64];
 } feishu_cfg_t;
 
+/* Boards without a websocket poll the bot's direct chat for new commands; the
+ * round itself runs on its own task because it does a TLS handshake. */
+esp_err_t feishu_poll(void);
+esp_err_t feishu_poll_kick(void);
+
 /* 收到用户消息时的回调 */
 typedef void (*feishu_cmd_cb_t)(const char *open_id, const char *chat_id,
                                 const char *text, const char *msg_id,
@@ -41,6 +46,11 @@ typedef void (*feishu_cmd_cb_t)(const char *open_id, const char *chat_id,
 esp_err_t feishu_init(const feishu_cfg_t *cfg);
 void feishu_set_cmd_cb(feishu_cmd_cb_t cb);
 bool feishu_configured(void);
+
+/* "Can we deliver right now". On boards that keep the websocket this is the
+ * liveness-checked session; elsewhere it degrades to "configured", because the
+ * HTTPS calls are the only path and they prove themselves per request. */
+bool feishu_online(void);
 
 /* 发送文本，成功时把 message_id 写入 out */
 esp_err_t feishu_send_text(const char *text, char *msg_id, size_t msg_id_len);

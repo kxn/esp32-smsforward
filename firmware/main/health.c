@@ -324,7 +324,7 @@ static void health_task(void *arg)
         tick++;
         /* Solid only when the long connection is actually delivering: a session that
          * is connected but silent is exactly what the field outage looked like. */
-        bool fs_ok = feishu_ws_connected() && feishu_ws_alive();
+        bool fs_ok = feishu_online();
 
         board_led_set(PIN_LED1, fs_ok ? 1 : (tick % 4 < 2));
         if (s_blink_sms > 0) {

@@ -41,9 +41,18 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=4096
 # RX buffers of 1600 B, 32 management buffers and 32-deep TCP/IP mailboxes are
 # ~35 KB of internal RAM for a link that only carries one TLS websocket plus the
 # odd HTTP request. Trim them to what a single-station link needs.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
-CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+# STA only: the provisioning path is Bluetooth, so the SoftAP stack, its netif
+# and its packet buffers are dead weight on this part.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+# Nothing here speaks IPv6 and lwIP's IPv6 bookkeeping costs a few kilobytes.
+CONFIG_LWIP_IPV6=n
+# The TLS handshake has to fit in what is left after Wi-Fi, so keep the radio's
+# packet pools small: a few buffers are enough for one TCP connection plus the
+# modem-side sockets, and every freed buffer is handshake head-room.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_RX_BA_WIN=4
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=6
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=8
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880
@@ -59,8 +68,20 @@ CONFIG_LWIP_TCP_WND_DEFAULT=2880
 # firmware only uploads small JSON bodies.
 # MBEDTLS_DYNAMIC_BUFFER releases these buffers as soon as the handshake is
 # done, so the extra 4 KiB is a handshake peak, not a permanent cost.
-CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192
-CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+# Hardware AES borrows DMA-capable buffers from the same small internal heap that
+# the TLS handshake is already squeezing; software AES is a few hundred bytes of
+# stack and no extra heap, which matters far more here than throughput.
+CONFIG_MBEDTLS_HARDWARE_AES=n
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096
+# A long-lived websocket session otherwise holds the handshake working set for
+# its whole lifetime; both of these let mbedTLS hand that memory back.
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+# The handshake needs ~30 KiB of transient TLS state on top of the steady-state
+# heap, and the C3 only has ~31 KiB left once Wi-Fi and both modems are up.
+# Outgoing fragments only ever carry a small JSON body or a WebSocket control
+# frame, so half the default is plenty and keeps 2 KiB out of the peak.
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 
 # Same story for the lwIP and netif side: a single station link with one

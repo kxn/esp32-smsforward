@@ -94,38 +94,58 @@
 #define SMSF_NET_SUPERVISOR_STACK 5120
 #define SMSF_SMS_ASSEMBLY_MAX_BYTES 8192
 #define SMSF_LAN_RPC_RESPONSE_MAX 8192
+/* The Feishu client runs the TLS handshake and the event callback on these
+ * stacks; both were sized from the S3 numbers. */
+#define SMSF_FEISHU_WS_TASK_STACK 8192
+#define SMSF_FEISHU_WS_BUFFER 8192
+#define SMSF_FEISHU_EVENT_TASK_STACK 16384
 #define SMSF_SMS_RING_TASK_STACK 12288
 #define SMSF_SPOOL_TASK_STACK 12288
+#define SMSF_SMS_TIMER_TASK_STACK 3072
 #define SMSF_LAN_MIN_FREE_HEAP 0
+#define SMSF_LAZY_CONSOLE 0
 #else
 #define SMSF_MODEM_RESP_MAX 2048
 #define SMSF_MODEM_LINE_MAX 1024
 #define SMSF_MODEM_UART_RX 1536
 #define SMSF_MODEM_UART_TX 512
 #define SMSF_MODEM_RX_TASK_STACK 3072
-#define SMSF_CONSOLE_TASK_STACK 8192
+#define SMSF_CONSOLE_TASK_STACK 6144
 #define SMSF_CONSOLE_RX_BUF 1024
 #define SMSF_CONSOLE_TX_BUF 1024
-#define SMSF_NET_TASK_STACK 4096
+/* net_task fetches the websocket endpoint over HTTPS, so a whole TLS handshake
+ * (ECDSA verify + SHA-512) runs on this stack; 4 KiB overflowed it on hardware. */
+#define SMSF_NET_TASK_STACK 6144
 #define SMSF_HEALTH_TASK_STACK 3584
 #define SMSF_NET_SUPERVISOR_STACK 3584
 /* The longest real notification that needs joining is well under 4 KiB even as
  * UTF-8; a shorter assembly window is a clean truncation, not a lost message. */
 #define SMSF_SMS_ASSEMBLY_MAX_BYTES 4608
 #define SMSF_LAN_RPC_RESPONSE_MAX 5120
-/* Both workers were sized for the PSRAM board. Measured use on the C3 is under
- * 1 KiB (the PDU work happens in heap buffers), so half of that is still slack. */
-#define SMSF_SMS_RING_TASK_STACK 6144
-#define SMSF_SPOOL_TASK_STACK 6144
+/* Feishu events are one JSON object each; 8 KiB of websocket receive buffer
+ * still holds two full-size frames of a chat message batch. */
+#define SMSF_FEISHU_WS_TASK_STACK 6144
+#define SMSF_FEISHU_WS_BUFFER 4096
+#define SMSF_FEISHU_EVENT_TASK_STACK 4096
+/* Both workers were sized for the PSRAM board. Measured high-water use on the
+ * C3 is 928 B (ring) and 1 608 B (spool), so 3 KiB still leaves more than a
+ * kilobyte of slack and keeps 6 KiB for the TLS handshake instead. */
+#define SMSF_SMS_RING_TASK_STACK 2048
+#define SMSF_SPOOL_TASK_STACK 2560
+/* The two SMS timer tasks only reformat a PDU and retry a send. */
+#define SMSF_SMS_TIMER_TASK_STACK 2048
 /* The management server (task stack + sockets + request buffers) is started only
  * with this much internal heap in hand; it keeps a TLS session to the upstream
  * from starving when the two overlap on a PSRAM-less board. */
 #define SMSF_LAN_MIN_FREE_HEAP (12 * 1024)
+/* Attach the USB console only when a host shows up: 8 KiB of stack plus two
+ * 1 KiB USB buffers are worth more to TLS on a board without PSRAM. */
+#define SMSF_LAZY_CONSOLE 1
 #endif
 
 /* Both boards carry the same two slots, and the status poller only formats AT
  * replies, so one size fits both. */
-#define SMSF_SLOT_STATUS_TASK_STACK 4096
+#define SMSF_SLOT_STATUS_TASK_STACK 3072
 
 /* Bring-up sequencing for a board whose heap cannot hold everything at once.
  *
@@ -135,6 +155,23 @@
  * setup is complete only Bluetooth runs, and the SMS/network workers start once
  * the configuration exists (BLE then shuts down and gives its memory back).
  * The ESP32-S3 board has PSRAM and starts everything at boot as before. */
+/* A live websocket session costs far more internal RAM than the SMS pipeline on
+ * a board without PSRAM; see the Kconfig help text. */
+#if defined(CONFIG_SMSF_FEISHU_WS)
+#define SMSF_FEISHU_WS 1
+#else
+#define SMSF_FEISHU_WS 0
+#endif
+
+/* With no websocket the bot's chat is polled; this is the command latency. */
+#define SMSF_FEISHU_POLL_TASK_STACK 8192
+
+#ifdef CONFIG_SMSF_FEISHU_POLL_SECONDS
+#define SMSF_FEISHU_POLL_MS ((int64_t)CONFIG_SMSF_FEISHU_POLL_SECONDS * 1000)
+#else
+#define SMSF_FEISHU_POLL_MS 15000
+#endif
+
 #if defined(CONFIG_SMSF_DEFER_WORKERS)
 #define SMSF_DEFER_WORKERS_UNTIL_SETUP 1
 #else

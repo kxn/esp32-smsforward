@@ -65,7 +65,7 @@ static void process(void *arg)
     size_t len = 0;
     /* Prefer to leave the item on the SIM if Wi-Fi or identity verification is
      * temporarily unavailable before the first cellular operation. */
-    bool attempted = wifi_connected() && feishu_ws_connected() && original_sim(j);
+    bool attempted = wifi_connected() && feishu_online() && original_sim(j);
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (attempted) {
         err = mms_fetch(j->modem, j->url, &body, &len);
@@ -94,7 +94,7 @@ static void process(void *arg)
 void mms_inbox_schedule(modem_t *m, const char *url, const char *parent,
                         const char *record_id, uint64_t key, bool (*commit)(uint64_t))
 {
-    if (!wifi_connected() || !feishu_ws_connected()) return;
+    if (!wifi_connected() || !feishu_online()) return;
     taskENTER_CRITICAL(&s_mux);
     bool start = !s_active;
     if (start) s_active = true;

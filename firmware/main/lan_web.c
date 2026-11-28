@@ -321,7 +321,7 @@ esp_err_t lan_web_start(void)
     if (already_started) return ESP_OK;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.stack_size = 8192;
+    config.stack_size = 4096;
     config.max_uri_handlers = 6;
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
