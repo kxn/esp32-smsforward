@@ -48,6 +48,14 @@ bool cfg_setup_done(void);
 esp_err_t cfg_read_setup_credentials(app_cfg_t *out);
 /* Commit only when the already checked connection uses the saved credentials. */
 esp_err_t cfg_commit_setup(const app_cfg_t *expected);
+/* Raised when provisioning credentials are saved (Bluetooth app or USB console);
+ * the setup supervisor consumes it to commit the setup and hand over. */
+void cfg_request_setup_commit(void);
+bool cfg_setup_requested(void);
+void cfg_clear_setup_request(void);
+/* Forget the "setup complete" mark but keep the credentials, so the device can be
+ * re-provisioned over Bluetooth without a factory reset. */
+esp_err_t cfg_clear_setup(void);
 /* Startup reset recovery only. */
 esp_err_t cfg_erase_persisted(void);
 void cfg_apply_timezone(void);

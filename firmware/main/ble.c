@@ -494,3 +494,8 @@ bool ble_connected(void)
 {
     return ble_host_allowed() && s_conn != BLE_HS_CONN_HANDLE_NONE;
 }
+
+bool ble_active(void)
+{
+    return s_host_running;
+}

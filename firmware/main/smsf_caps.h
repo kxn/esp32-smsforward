@@ -153,6 +153,12 @@
 /* Attach the USB console only when a host shows up: 8 KiB of stack plus two
  * 1 KiB USB buffers are worth more to TLS on a board without PSRAM. */
 #define SMSF_LAZY_CONSOLE 1
+/* Handing over from provisioning to forwarding in place: after the BLE stack is
+ * torn down the heap must come back to roughly its boot value, otherwise the
+ * supervisor reboots instead. Measured recovery on hardware is about 100 KiB
+ * free, so 80 KiB is a floor rather than a target. */
+#define SMSF_HANDOVER_MIN_FREE (80 * 1024)
+#define SMSF_HANDOVER_MIN_BLOCK (20 * 1024)
 #endif
 
 /* Both boards carry the same two slots. The poller parses AT replies and builds

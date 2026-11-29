@@ -458,7 +458,10 @@ esp_err_t rpc_dispatch_json(const char *request, char *response, size_t response
         if (!err) {
             *cfg_mut() = candidate;
             if (cfg_save() != ESP_OK) { *cfg_mut() = backup; err = "save_failed"; }
-            else if (post_action) *post_action = RPC_POST_WIFI_RECONFIGURE;
+            else {
+                if (post_action) *post_action = RPC_POST_WIFI_RECONFIGURE;
+                if (!cfg_setup_done()) cfg_request_setup_commit();
+            }
         }
     } else if (!strcmp(cmd, "feishu_set")) {
         app_cfg_t backup = *cfg_get(), candidate = backup;
@@ -490,7 +493,10 @@ esp_err_t rpc_dispatch_json(const char *request, char *response, size_t response
                     strlcpy(old.chat_id, backup.chat_id, sizeof(old.chat_id));
                     (void)feishu_init(&old);
                     err = "apply_failed";
-                } else network_config_changed();
+                } else {
+                    network_config_changed();
+                    if (!cfg_setup_done()) cfg_request_setup_commit();
+                }
             }
         }
     } else if (!strcmp(cmd, "slot_set")) {

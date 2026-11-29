@@ -597,38 +597,92 @@ static void workers_start(void)
 
 #if SMSF_DEFER_WORKERS_UNTIL_SETUP
 /* Without PSRAM the provisioning radio and the forwarding stack cannot share the
- * internal RAM: BLE alone wants about half of the free heap. The setup therefore
- * ends the moment the credentials are stored - the app is told the setup is
- * complete, a short grace period lets it read one last status, and the device
- * restarts into forwarding mode where Wi-Fi and Feishu get the whole heap. The
- * PSRAM board keeps the original flow, where the app waits for a verified Wi-Fi
- * plus Feishu session before the setup is committed. */
+ * internal RAM: BLE alone wants about a third of the free heap. So the two modes
+ * take turns on the same heap instead of one boot per mode: once the credentials
+ * are stored and read back, the BLE stack is released and the forwarding workers
+ * start in place. Nothing is applied that was not verified first, and if the heap
+ * does not come back after the shutdown the supervisor reboots as it used to.
+ * The PSRAM board keeps the original flow, where the app waits for a verified
+ * Wi-Fi plus Feishu session before the setup is committed. */
 #define SETUP_GRACE_MS 8000
+#define SETUP_HANDOVER_WAIT_MS 10000
+
+static bool setup_saved_matches(const app_cfg_t *cfg)
+{
+    app_cfg_t saved;
+    if (!cfg || !cfg_setup_done() || cfg_read_setup_credentials(&saved) != ESP_OK) return false;
+    return saved.wifi_ssid[0] && saved.app_id[0] && saved.app_secret[0] &&
+           strcmp(saved.wifi_ssid, cfg->wifi_ssid) == 0 &&
+           strcmp(saved.app_id, cfg->app_id) == 0 &&
+           strcmp(saved.app_secret, cfg->app_secret) == 0;
+}
+
+static bool setup_hand_over(void)
+{
+    ESP_LOGI(TAG, "releasing Bluetooth to make room for the forwarding stack");
+    ble_lockdown();
+    int64_t deadline = esp_timer_get_time() + (int64_t)SETUP_HANDOVER_WAIT_MS * 1000;
+    while (ble_active() && esp_timer_get_time() < deadline) vTaskDelay(pdMS_TO_TICKS(100));
+    size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (ble_active() || free_int < (size_t)SMSF_HANDOVER_MIN_FREE ||
+        largest < (size_t)SMSF_HANDOVER_MIN_BLOCK) {
+        ESP_LOGW(TAG, "no room after the BLE shutdown: %u B free, %u B contiguous%s",
+                 (unsigned)free_int, (unsigned)largest,
+                 ble_active() ? ", stack still running" : "");
+        return false;
+    }
+    ESP_LOGI(TAG, "handing over without a reboot: %u B free, %u B contiguous",
+             (unsigned)free_int, (unsigned)largest);
+    workers_start();
+    return true;
+}
+
+static void setup_restart(void)
+{
+    for (;;) {
+        if (!firmware_restart_reserve()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        sms_spool_persist();
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+    }
+}
+
 static void setup_wait_task(void *arg)
 {
     (void)arg;
     for (;;) {
         if (cfg_setup_done()) {
-            ESP_LOGI(TAG, "setup stored, starting the forwarding workers");
-            workers_start();
-            break;
+            /* Either the supervisor is late because something else committed the
+             * setup, or the console did. Take the same handover path so BLE is
+             * released first. */
+            ESP_LOGI(TAG, "setup stored, entering forwarding mode");
+            if (setup_hand_over()) break;
+            setup_restart();
         }
         const app_cfg_t *cfg = cfg_get();
-        if (cfg->wifi_ssid[0] && cfg->app_id[0] && cfg->app_secret[0] &&
-            cfg_commit_setup(cfg) == ESP_OK) {
-            ESP_LOGI(TAG, "setup saved, restarting into forwarding mode in %d ms", SETUP_GRACE_MS);
+        /* Only a submission counts: the stored credentials can already be
+         * complete (a re-provision, or a console-only edit) without the user
+         * having asked this boot to start forwarding. */
+        if (cfg_setup_requested() && cfg->wifi_ssid[0] && cfg->app_id[0] &&
+            cfg->app_secret[0] && cfg_commit_setup(cfg) == ESP_OK) {
+            cfg_clear_setup_request();
+            if (!setup_saved_matches(cfg)) {
+                /* A write that does not read back must not cost the user the
+                 * provisioning transport: stay in provisioning mode and retry. */
+                ESP_LOGE(TAG, "stored setup does not read back; staying in provisioning mode");
+                vTaskDelay(pdMS_TO_TICKS(5000));
+                continue;
+            }
+            ESP_LOGI(TAG, "setup saved and verified, forwarding mode in %d ms", SETUP_GRACE_MS);
             int64_t deadline = esp_timer_get_time() + (int64_t)SETUP_GRACE_MS * 1000;
             while (ble_connected() && esp_timer_get_time() < deadline)
                 vTaskDelay(pdMS_TO_TICKS(200));
-            for (;;) {
-                if (!firmware_restart_reserve()) {
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                    continue;
-                }
-                sms_spool_persist();
-                vTaskDelay(pdMS_TO_TICKS(200));
-                esp_restart();
-            }
+            if (setup_hand_over()) break;
+            setup_restart();
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -740,11 +794,21 @@ void app_main(void)
     if (rpc_err != ESP_OK) ESP_LOGE(TAG, "RPC init failed: %s", esp_err_to_name(rpc_err));
     cmd_set_slot(0, cfg->slot_name[0], cfg->slot_num[0]);
     cmd_set_slot(1, cfg->slot_name[1], cfg->slot_num[1]);
+#if SMSF_DEFER_WORKERS_UNTIL_SETUP
+    /* A stored setup flag with empty credentials means the NVS write was torn, or
+     * a factory reset only got half way: booting into forwarding mode with no
+     * Wi-Fi would leave the device unreachable over the air. Treat it as "not
+     * provisioned" and keep the Bluetooth transport available. */
+    bool provisioned = cfg_setup_done() && cfg->wifi_ssid[0] && cfg->app_id[0] &&
+                       cfg->app_secret[0];
+    if (cfg_setup_done() && !provisioned)
+        ESP_LOGW(TAG, "setup flag is set but the credentials are missing; staying in provisioning mode");
+#endif
     if (!s_safe_mode) {
 #if SMSF_DEFER_WORKERS_UNTIL_SETUP
-        if (cfg_setup_done()) {
+        if (provisioned) {
             workers_start();
-        } else if (xTaskCreate(setup_wait_task, "setup_wait", 3072, NULL, 3, NULL) != pdPASS) {
+        } else if (xTaskCreate(setup_wait_task, "setup_wait", 4096, NULL, 3, NULL) != pdPASS) {
             ESP_LOGE(TAG, "cannot start the setup supervisor; workers stay off");
         }
 #else
@@ -753,9 +817,9 @@ void app_main(void)
     }
 #if SMSF_DEFER_WORKERS_UNTIL_SETUP
     /* On the internal-RAM board Bluetooth is only the provisioning transport:
-     * once the setup is stored it is gone for good, so the 48 KiB it needs stays
-     * with Wi-Fi and TLS. A factory reset brings the provisioning mode back. */
-    if (!cfg_setup_done()) ble_start();
+     * once the setup is verified the supervisor releases it and starts the
+     * workers in place. A factory reset brings the provisioning mode back. */
+    if (!provisioned) ble_start();
 #else
     ble_start();
 #endif

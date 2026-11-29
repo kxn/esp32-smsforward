@@ -344,6 +344,7 @@ static void cmd_fset(const char *args)
 #if SMSF_FEISHU_WS
     if (wifi_connected() && time_synced()) feishu_ws_start();
 #endif
+    if (!cfg_setup_done()) cfg_request_setup_commit();
     printf("\nfeishu configured & saved: %s\n", id);
 }
 
@@ -400,6 +401,7 @@ static void cmd_wifi(const char *args)
     strlcpy(c->wifi_pass, pass, sizeof(c->wifi_pass));
     cfg_save();
     wifi_reconfigure(c);
+    if (!cfg_setup_done()) cfg_request_setup_commit();
     printf("\nwifi saved: %s\n", ssid);
 }
 
@@ -449,6 +451,7 @@ static void cmd_help(void)
            "fset <app_id> <app_secret> 设置飞书应用\n"
            "r1 / r2         硬件复位模组\n"
            "setup           把当前配置标记为配网完成（USB 配网）\n"
+           "unsetup         清掉配网完成标记但保留配置，重启后重新蓝牙配网\n"
            "factoryreset    下次启动擦除配置与存储\n"
            "reboot          重启设备（保留待补发缓存）\n"
            "tasks           各任务剩余栈（排栈溢出）\n"
@@ -508,6 +511,15 @@ static void handle_line(char *line)
         cmd_net();
     } else if (!strcmp(line, "mark")) {
         cmd_mark();
+    } else if (!strcmp(line, "unsetup")) {
+        /* Re-open Bluetooth provisioning without touching the credentials: the
+         * counter to a mistyped Wi-Fi password or a half-finished setup. */
+        esp_err_t e = cfg_clear_setup();
+        if (e != ESP_OK) {
+            printf("\ncannot clear the setup mark: %s\n", esp_err_to_name(e));
+            return;
+        }
+        printf("\nsetup mark cleared, credentials kept: reboot to re-provision over Bluetooth\n");
     } else if (!strcmp(line, "factoryreset")) {
         if (factory_reset_request() != ESP_OK) {
             printf("\ncannot mark the factory reset\n");

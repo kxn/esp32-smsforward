@@ -16,6 +16,16 @@ static const char *NS = "smsfwd";
 static const char SETUP_KEY[] = "setup_done";
 static app_cfg_t s_cfg;
 static atomic_bool s_setup_done;
+/* Raised by whoever saves Wi-Fi or Feishu credentials while the device is still
+ * in provisioning mode. The setup supervisor owns the commit on boards where the
+ * provisioning radio and the forwarding stack cannot share the heap, so it must
+ * not guess from "credentials look complete": after a factory reset the stored
+ * values can already be complete without the user having submitted anything. */
+static atomic_bool s_setup_requested;
+/* Set when the setup mark is cleared on purpose: the forwarding workers keep
+ * running until the reboot, and one of them would otherwise notice "Wi-Fi plus
+ * Feishu are online" and commit the setup again a second later. */
+static atomic_bool s_setup_blocked;
 static SemaphoreHandle_t s_save_lock;
 
 void cfg_defaults(void)
@@ -186,6 +196,7 @@ esp_err_t cfg_commit_setup(const app_cfg_t *expected)
 {
     if (!s_save_lock || !expected || !expected->wifi_ssid[0] || !expected->app_id[0] ||
         !expected->app_secret[0]) return ESP_ERR_INVALID_STATE;
+    if (atomic_load(&s_setup_blocked)) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_save_lock, portMAX_DELAY);
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (!factory_reset_pending()) {
@@ -210,6 +221,52 @@ esp_err_t cfg_commit_setup(const app_cfg_t *expected)
                 }
                 nvs_close(nvs);
             }
+        }
+    }
+    xSemaphoreGive(s_save_lock);
+    return err;
+}
+
+void cfg_request_setup_commit(void)
+{
+    atomic_store(&s_setup_requested, true);
+}
+
+bool cfg_setup_requested(void)
+{
+    return atomic_load(&s_setup_requested);
+}
+
+void cfg_clear_setup_request(void)
+{
+    atomic_store(&s_setup_requested, false);
+}
+
+esp_err_t cfg_clear_setup(void)
+{
+    if (!s_save_lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_save_lock, portMAX_DELAY);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (!factory_reset_pending()) {
+        nvs_handle_t nvs;
+        err = nvs_open(NS, NVS_READWRITE, &nvs);
+        if (err == ESP_OK) {
+            /* Only the "setup complete" mark goes away: the Wi-Fi and Feishu
+             * credentials stay, so the app can re-submit the same setup after a
+             * mistyped password has been corrected. */
+            err = nvs_set_u8(nvs, SETUP_KEY, 0);
+            if (err == ESP_OK) err = nvs_commit(nvs);
+            if (err == ESP_OK) {
+                atomic_store(&s_setup_blocked, true);
+                uint8_t back = 0xff;
+                if (nvs_get_u8(nvs, SETUP_KEY, &back) != ESP_OK || back != 0) {
+                    ESP_LOGE(TAG, "setup mark did not clear (read back %u)", (unsigned)back);
+                    err = ESP_FAIL;
+                } else {
+                    atomic_store(&s_setup_done, false);
+                }
+            }
+            nvs_close(nvs);
         }
     }
     xSemaphoreGive(s_save_lock);
