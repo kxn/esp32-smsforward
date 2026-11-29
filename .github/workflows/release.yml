@@ -137,12 +137,27 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Each build job uploads its packages under the build path, so the two
+      # artifacts arrive in a firmware/ subdirectory; collect them flat and
+      # insist on all four so a missing matrix leg cannot upload half a release.
+      - name: Collect the packages
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find dist -type f \( -name '*.smsfw' -o -name '*.zip' \) -print0 |
+            while IFS= read -r -d '' package; do
+              cp -f "$package" "out/$(basename "$package")"
+            done
+          ls -l out
+          if [ "$(find out -maxdepth 1 -type f | wc -l)" -ne 4 ]; then
+            echo "::error::expected four packages (two targets, .smsfw and .zip each)"
+            exit 1
+          fi
       - name: Checksums
         run: |
           set -euo pipefail
-          cd dist
-          ls -l
-          sha256sum ./*.smsfw ./*.zip > SHA256SUMS.txt
+          cd out
+          sha256sum ./* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       # A tag pushed for the first time creates the release; re-running the
       # workflow on an existing release only replaces the assets.
@@ -164,6 +179,6 @@ jobs:
               --generate-notes \
               --target "${GITHUB_SHA}" $draft_flag
           fi
-          gh release upload "$TAG" dist/* --clobber
+          gh release upload "$TAG" out/* --clobber
           gh release view "$TAG" --json url,assets \
             --jq '.url, (.assets[] | "  \(.name)  \(.size) bytes")'
