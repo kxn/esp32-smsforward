@@ -14,6 +14,11 @@ on:
         description: 'Tag to publish (for example v1.4.0). Leave empty to build artifacts only.'
         required: false
         type: string
+      draft:
+        description: 'Create the release as a draft, so it can be checked before anyone sees it.'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -146,15 +151,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
           VERSION: ${{ needs.check.outputs.version }}
+          DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
+          draft_flag=""
+          if [ "$DRAFT" = "true" ]; then draft_flag="--draft"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG already exists, replacing its assets"
           else
             gh release create "$TAG" \
               --title "SMSF $VERSION" \
               --generate-notes \
-              --target "${GITHUB_SHA}"
+              --target "${GITHUB_SHA}" $draft_flag
           fi
           gh release upload "$TAG" dist/* --clobber
           gh release view "$TAG" --json url,assets \
