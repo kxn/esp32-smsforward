@@ -37,6 +37,12 @@ int main(void)
     if(cmd_policy_sms_receipt(receipt,sizeof(receipt),"本机号 13800138000（个人卡）",
        "+12025550123",CMD_SMS_RECEIPT_PARTIAL_UNKNOWN,0x7104,-1,1,2)<0 ||
        !strstr(receipt,"下一段结果不确定") || !strstr(receipt,"请勿立即重发")) return 15;
+    /* A +CMGS reference followed by +CMS ERROR means the network refused a
+     * message the modem had already accepted: say so instead of "not sent". */
+    if(cmd_policy_sms_receipt(receipt,sizeof(receipt),"本机号 13800138000（个人卡）",
+       "+12025550123",CMD_SMS_RECEIPT_SUBMITTED_REJECT,0,127,0,1)<0 ||
+       !strstr(receipt,"已提交但被网络拒绝") || !strstr(receipt,"错误码 127") ||
+       !strstr(receipt,"请勿重复发送") || strstr(receipt,"+12025550123")) return 16;
     if (!cmd_policy_dial_number("13800138000", dial, sizeof(dial), display, sizeof(display))) return 14;
     if (!cmd_policy_ccfc_voice("+CCFC: 1,1,\"+8613800138000\",145",1,dial)) return 8;
     if (cmd_policy_ccfc_voice("+CCFC: 1,1,\"+8613999999999\",145",1,dial)) return 9;

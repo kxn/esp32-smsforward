@@ -35,8 +35,26 @@ TARGETS = {
 DEFAULT_PORT = "/dev/ttyACM0"
 
 
+def _idf_python() -> str | None:
+    """The python that owns esptool: the one ESP-IDF's export.sh put on PATH."""
+    env = os.environ.get("IDF_PYTHON_ENV_PATH")
+    if env:
+        candidate = os.path.join(env, "bin", "python")
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
 def _esptool() -> list[str]:
     """Prefer the module form; the ESP-IDF python environment has it installed."""
+    idf_python = _idf_python()
+    # Running under a plain system python is the common mistake: esptool lives in
+    # the ESP-IDF environment, so borrow it instead of failing with an import error.
+    if idf_python and idf_python != sys.executable and not shutil.which("esptool"):
+        probe = subprocess.run([idf_python, "-c", "import esptool"],
+                               capture_output=True, text=True)
+        if probe.returncode == 0:
+            return [idf_python, "-m", "esptool"]
     return [sys.executable, "-m", "esptool"]
 
 

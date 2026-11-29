@@ -230,6 +230,7 @@ enum {
     CMD_SMS_RECEIPT_UNKNOWN,
     CMD_SMS_RECEIPT_OVERFLOW,
     CMD_SMS_RECEIPT_MODEM_REJECT,
+    CMD_SMS_RECEIPT_SUBMITTED_REJECT,
     CMD_SMS_RECEIPT_PARTIAL,
     CMD_SMS_RECEIPT_PARTIAL_UNKNOWN,
     CMD_SMS_RECEIPT_NOT_REGISTERED,
@@ -271,6 +272,11 @@ static inline int cmd_policy_sms_receipt(char *out,size_t outlen,const char *loc
     case CMD_SMS_RECEIPT_MODEM_REJECT:
         if(cme_code>=0) return snprintf(out,outlen,"✗ %s：模组拒绝发送（错误码 %d）",id,cme_code);
         return snprintf(out,outlen,"✗ %s：模组拒绝发送（错误码 %d）",id,modem_code);
+    case CMD_SMS_RECEIPT_SUBMITTED_REJECT:
+        /* The modem handed the message to the network and got a negative
+         * acknowledgement back: it may or may not have been delivered. */
+        if(cme_code>=0) return snprintf(out,outlen,"✗ %s：已提交但被网络拒绝（错误码 %d），请勿重复发送",id,cme_code);
+        return snprintf(out,outlen,"✗ %s：已提交但被网络拒绝（错误码 %d），请勿重复发送",id,modem_code);
     case CMD_SMS_RECEIPT_PARTIAL: {
         int code=cme_code>=0?cme_code:modem_code;
         return snprintf(out,outlen,"✗ %s：仅提交 %d/%d 段，余下部分未提交（错误码 %d）；请勿整条重发",id,submitted,total,code);

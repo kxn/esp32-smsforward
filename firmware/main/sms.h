@@ -6,7 +6,10 @@
 #include "esp_err.h"
 #include "modem.h"
 
-enum { SMS_SEND_ERR_MODEM=-4, SMS_SEND_ERR_PARTIAL=-5 };
+/* The modem accepted the submit (+CMGS: <ref>) and then reported a network
+ * failure (usually +CMS ERROR). The message may or may not have reached the
+ * destination, and resending can duplicate it, so it gets its own code. */
+enum { SMS_SEND_ERR_MODEM=-4, SMS_SEND_ERR_PARTIAL=-5, SMS_SEND_ERR_NETWORK=-6 };
 
 esp_err_t sms_init(modem_t *modems);
 /* Own the receive queue on the existing modem bootstrap stack after initialization. */

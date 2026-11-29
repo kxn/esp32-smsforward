@@ -626,10 +626,16 @@ int sms_send(modem_t *m, const char *dest, const char *text, char *err, size_t e
                                     sizeof(scratch->response), AT_SMS_SUBMIT_MS);
         if (e != ESP_OK) {
             int cme=cmd_policy_cme_code(scratch->response);
-            snprintf(err,errlen,"modem=%d;cme=%d;done=%d;total=%d",
-                     (int)e,cme,seg-1,segments);
+            /* Say what the modem actually answered: the numeric codes alone leave
+             * an operator-side rejection indistinguishable from a local one. */
+            bool submitted = strstr(scratch->response, "+CMGS:") != NULL;
+            ESP_LOGW(TAG, "%s rejected the submit, modem said: %s", modem_name(m),
+                     scratch->response[0] ? scratch->response : "(no response)");
+            snprintf(err,errlen,"modem=%d;cme=%d;done=%d;total=%d;submit=%d",
+                     (int)e,cme,seg-1,segments,submitted?1:0);
             free(scratch);
             if(seg>1) return SMS_SEND_ERR_PARTIAL;
+            if(submitted) return SMS_SEND_ERR_NETWORK;
             return e==ESP_FAIL?SMS_SEND_ERR_MODEM:(int)e;
         }
         p += strlen(scratch->chunk);

@@ -245,10 +245,20 @@ static int send_sms_receipt(int slot, const char *dest, const char *body, const 
     else if(rc==MODEM_ERR_SUBMIT_UNKNOWN) { kind=CMD_SMS_RECEIPT_UNKNOWN; modem_code=rc; }
     else if(rc==MODEM_ERR_OVERFLOW) { kind=CMD_SMS_RECEIPT_OVERFLOW; modem_code=rc; }
     else if(rc==ESP_ERR_TIMEOUT) { kind=CMD_SMS_RECEIPT_LOCK_TIMEOUT; modem_code=rc; }
-    else if(rc==SMS_SEND_ERR_MODEM || rc==SMS_SEND_ERR_PARTIAL) {
-        int parsed=sscanf(err,"modem=%d;cme=%d;done=%d;total=%d",&modem_code,&cme,&done,&total);
+    else if(rc==SMS_SEND_ERR_NETWORK) {
+        int submitted=0;
+        int parsed=sscanf(err,"modem=%d;cme=%d;done=%d;total=%d;submit=%d",
+                          &modem_code,&cme,&done,&total,&submitted);
         if(parsed<1) modem_code=ESP_FAIL;
-        if(rc==SMS_SEND_ERR_PARTIAL) {
+        kind=CMD_SMS_RECEIPT_SUBMITTED_REJECT;
+    }
+    else if(rc==SMS_SEND_ERR_MODEM || rc==SMS_SEND_ERR_PARTIAL) {
+        int submitted=0;
+        int parsed=sscanf(err,"modem=%d;cme=%d;done=%d;total=%d;submit=%d",
+                          &modem_code,&cme,&done,&total,&submitted);
+        if(parsed<1) modem_code=ESP_FAIL;
+        if(submitted && rc==SMS_SEND_ERR_MODEM) kind=CMD_SMS_RECEIPT_SUBMITTED_REJECT;
+        else if(rc==SMS_SEND_ERR_PARTIAL) {
             kind=(modem_code==MODEM_ERR_SUBMIT_UNKNOWN || modem_code==MODEM_ERR_OVERFLOW) ?
                   CMD_SMS_RECEIPT_PARTIAL_UNKNOWN : CMD_SMS_RECEIPT_PARTIAL;
             if(parsed<4) done=0;
