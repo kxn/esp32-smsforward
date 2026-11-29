@@ -1,6 +1,8 @@
 """Checks for the USB bundle packer, which runs in CI on every release."""
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -99,6 +101,18 @@ class PackUsbTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 pack_usb.build_archive(build, build / pack_usb.TARGETS["esp32c3"]["update"])
+
+    def test_cli_writes_a_readable_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = make_build(root, "esp32c3")
+            output = root / "bundle.zip"
+            result = subprocess.run(
+                [sys.executable, str(Path(pack_usb.__file__)), str(build), str(output)],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o644)
+            self.assertIn(str(output), result.stdout)
 
 
 if __name__ == "__main__":

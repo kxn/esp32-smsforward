@@ -98,6 +98,15 @@ jobs:
             idf.py -B ${{ matrix.builddir }} -DSDKCONFIG=${{ matrix.sdkconfig }} build &&
             python ../tools/pack_update.py ${{ matrix.builddir }} &&
             python ../tools/pack_usb.py ${{ matrix.builddir }}
+      # The ESP-IDF action builds inside a container, so the packages are owned
+      # by root and a named temporary file may still carry mode 0600; the upload
+      # step runs as the runner user and has to be able to read them.
+      - name: Make the packages readable
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" firmware/*.smsfw firmware/*.zip 2>/dev/null || true
+          chmod 0644 firmware/*.smsfw firmware/*.zip 2>/dev/null || true
+          ls -l firmware/*.smsfw firmware/*.zip
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:

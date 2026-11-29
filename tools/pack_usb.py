@@ -115,6 +115,7 @@ def main():
         if output.suffix != ".zip":
             parser.error("output path must end in .zip")
         output.write_bytes(archive)
+        output.chmod(0o644)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
     print(f"{output} ({len(archive)} bytes)")

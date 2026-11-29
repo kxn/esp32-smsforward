@@ -167,6 +167,9 @@ def main():
                 temp_path = Path(partial.name)
                 partial.write(update)
             temp_path.replace(output)
+            # A named temporary file is created 0600; the package is a release
+            # artefact that another user (or the upload step in CI) must read.
+            output.chmod(0o644)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
