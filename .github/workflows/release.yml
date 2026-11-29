@@ -171,8 +171,19 @@ jobs:
           set -euo pipefail
           draft_flag=""
           if [ "$DRAFT" = "true" ]; then draft_flag="--draft"; fi
+          # Hand-written notes live next to the code, so fixing a typo is a
+          # re-run rather than an edit on the release page.
+          notes="docs/release-notes/$TAG.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG already exists, replacing its assets"
+            if [ -f "$notes" ]; then
+              gh release edit "$TAG" --notes-file "$notes"
+            fi
+          elif [ -f "$notes" ]; then
+            gh release create "$TAG" \
+              --title "SMSF $VERSION" \
+              --notes-file "$notes" \
+              --target "${GITHUB_SHA}" $draft_flag
           else
             gh release create "$TAG" \
               --title "SMSF $VERSION" \
