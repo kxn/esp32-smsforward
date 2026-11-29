@@ -18,6 +18,7 @@ target agnostic: it just points esptool at the right one.
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import shutil
 import subprocess
@@ -36,12 +37,20 @@ DEFAULT_PORT = "/dev/ttyACM0"
 
 
 def _idf_python() -> str | None:
-    """The python that owns esptool: the one ESP-IDF's export.sh put on PATH."""
+    """The python that owns esptool: the one ESP-IDF's export.sh put on PATH.
+
+    Without export.sh the environment variable is missing, so also accept the
+    interpreter ESP-IDF installed under ~/.espressif; that keeps the tool usable
+    from a plain shell, which is how it usually gets called."""
     env = os.environ.get("IDF_PYTHON_ENV_PATH")
     if env:
         candidate = os.path.join(env, "bin", "python")
         if os.path.exists(candidate):
             return candidate
+    for venv in sorted(glob.glob(os.path.expanduser("~/.espressif/python_env/*/bin/python")),
+                       reverse=True):
+        if os.path.exists(venv):
+            return venv
     return None
 
 

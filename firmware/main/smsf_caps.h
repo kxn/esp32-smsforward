@@ -40,6 +40,16 @@
 #endif
 #endif
 
+/* A quoted reply is routed back through the message map, so a mapping must
+ * outlive the few minutes it takes a person to read the notification and
+ * answer it. The map is finite and strictly oldest-first, which means a burst
+ * of traffic used to evict the very mappings still on screen. Records younger
+ * than this are no longer evictable: the store reports a failed note instead,
+ * the SMS is parked, and the retry lands once the record has aged out. */
+#ifndef SMSF_MAP_MIN_ENTRY_AGE_S
+#define SMSF_MAP_MIN_ENTRY_AGE_S 600
+#endif
+
 /* Text kept per parked event (see sms_spool_core.h). */
 #ifndef SMSF_SPOOL_TEXT_MAX
 #if defined(CONFIG_SMSF_SPOOL_TEXT_MAX)

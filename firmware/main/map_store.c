@@ -6,9 +6,11 @@
 #include <stddef.h>
 #include <unistd.h>
 #include <errno.h>
+#include <time.h>
 
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#include "esp_timer.h"
 #define MAP_EXT_RAM EXT_RAM_BSS_ATTR
 #else
 #define MAP_EXT_RAM
@@ -70,6 +72,69 @@ static uint64_t s_identity_slot_seq[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
 static size_t s_identity_head;
 static uint64_t s_identity_seq;
 static write_gate_t s_identity_write_gate;
+/* Note time per slot, in seconds modulo 2^16; 0 means "loaded from flash", so
+ * a mapping restored at boot is immediately evictable while one written during
+ * this boot is protected for SMSF_MAP_MIN_ENTRY_AGE_S. */
+static uint16_t s_slot_age[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
+/* Set when a note was refused only because every record is still fresh. The
+ * caller can then keep the delivery instead of parking it for a retry that
+ * would forward the same SMS a second time. */
+static bool s_note_deferred;
+static uint16_t s_identity_age[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
+
+#ifdef MAP_STORE_TEST_CLOCK
+static uint32_t (*s_test_clock)(void);
+void map_store_test_set_clock(uint32_t (*fn)(void)) { s_test_clock = fn; }
+#endif
+
+static uint32_t map_now_s(void)
+{
+#ifdef MAP_STORE_TEST_CLOCK
+    if (s_test_clock) return s_test_clock();
+#endif
+#ifdef ESP_PLATFORM
+    return (uint32_t)(esp_timer_get_time() / 1000000);
+#else
+    return (uint32_t)time(NULL);
+#endif
+}
+
+static uint16_t map_stamp_s(void)
+{
+    uint16_t now = (uint16_t)map_now_s();
+    return now ? now : 1;
+}
+
+/* True when this slot may be overwritten: either it was restored from flash
+ * (age unknown, which means old) or the record is older than the floor. */
+static bool slot_evictable(const uint16_t *ages, size_t slot, uint16_t now)
+{
+    uint16_t noted = ages[slot];
+    if (noted == 0) return true;
+    return (uint16_t)(now - noted) >= (uint16_t)SMSF_MAP_MIN_ENTRY_AGE_S;
+}
+
+/* Oldest evictable slot, or false when every record is still too fresh to drop.
+ * Returning false keeps the caller from quietly destroying a mapping the user
+ * is probably still looking at. */
+bool map_store_note_deferred(void)
+{
+    return s_note_deferred;
+}
+
+static bool pick_evict_slot(const uint64_t *seqs, const uint16_t *ages, size_t *out)
+{
+    size_t candidate = MAP_STORE_CAPACITY;
+    uint64_t oldest = UINT64_MAX;
+    uint16_t now = (uint16_t)map_now_s();
+    for (size_t i = 0; i < MAP_STORE_CAPACITY; ++i) {
+        if (seqs[i] == 0) { *out = i; return true; }
+        if (seqs[i] < oldest && slot_evictable(ages, i, now)) { oldest = seqs[i]; candidate = i; }
+    }
+    if (candidate == MAP_STORE_CAPACITY) return false;
+    *out = candidate;
+    return true;
+}
 
 static void copy_string(char *dst, size_t len, const char *src)
 {
@@ -194,8 +259,10 @@ bool map_store_init(const char *path)
        !map_store_identity_path(path,s_identity_path,sizeof(s_identity_path))) return false;
     copy_string(s_path,sizeof(s_path),path);
     memset(s_map,0,sizeof(s_map)); memset(s_slot_seq,0,sizeof(s_slot_seq));
+    memset(s_slot_age,0,sizeof(s_slot_age));
     s_head=0; s_seq=0; memset(&s_write_gate,0,sizeof(s_write_gate));
     memset(s_identity,0,sizeof(s_identity)); memset(s_identity_slot_seq,0,sizeof(s_identity_slot_seq));
+    memset(s_identity_age,0,sizeof(s_identity_age));
     s_identity_head=0; s_identity_seq=0; memset(&s_identity_write_gate,0,sizeof(s_identity_write_gate));
     FILE *fp=fopen(s_path,"rb");
     if(fp) {
@@ -258,10 +325,11 @@ bool map_store_note(const char *msg_id, int slot, const char *peer, const char *
     FILE *fp=fopen(s_path,"r+b");
     if(!fp) fp=fopen(s_path,"w+b");
     if(!fp) { gate_note_result(&s_write_gate,false); return false; }
-    size_t target=MAP_STORE_CAPACITY; uint64_t oldest=UINT64_MAX;
-    for(size_t i=0;i<MAP_STORE_CAPACITY;i++) {
-        if(s_slot_seq[i]==0) { target=i; break; }
-        if(s_slot_seq[i]<oldest) { oldest=s_slot_seq[i]; target=i; }
+    size_t target=MAP_STORE_CAPACITY;
+    if(!pick_evict_slot(s_slot_seq,s_slot_age,&target)) {
+        s_note_deferred=true;
+        fclose(fp);
+        return false;
     }
     map_disk_record_t r={0};
     memcpy(r.magic,"MPR1",4); r.version=1; r.seq=s_seq+1;
@@ -277,6 +345,7 @@ bool map_store_note(const char *msg_id, int slot, const char *peer, const char *
     if(!ok) { gate_note_result(&s_write_gate,false); return false; }
     gate_note_result(&s_write_gate,true);
     s_slot_seq[MAP_STORE_CAPACITY]=r.seq; s_slot_seq[target]=r.seq; s_seq=r.seq;
+    s_slot_age[target]=map_stamp_s(); s_note_deferred=false;
     s_map[s_head]=r.entry; s_head=(s_head+1)%MAP_STORE_CAPACITY;
     return true;
 }
@@ -288,10 +357,11 @@ static bool identity_note(const char *msg_id, const char *iccid)
     FILE *fp=fopen(s_identity_path,"r+b");
     if(!fp) fp=fopen(s_identity_path,"w+b");
     if(!fp) { gate_note_result(&s_identity_write_gate,false); return false; }
-    size_t target=MAP_STORE_CAPACITY; uint64_t oldest=UINT64_MAX;
-    for(size_t i=0;i<MAP_STORE_CAPACITY;i++) {
-        if(s_identity_slot_seq[i]==0) { target=i; break; }
-        if(s_identity_slot_seq[i]<oldest) { oldest=s_identity_slot_seq[i]; target=i; }
+    size_t target=MAP_STORE_CAPACITY;
+    if(!pick_evict_slot(s_identity_slot_seq,s_identity_age,&target)) {
+        s_note_deferred=true;
+        fclose(fp);
+        return false;
     }
     map_identity_record_t r={0};
     memcpy(r.magic,"MSI1",4); r.version=1; r.seq=s_identity_seq+1;
@@ -311,6 +381,7 @@ static bool identity_note(const char *msg_id, const char *iccid)
     gate_note_result(&s_identity_write_gate,true);
     s_identity_slot_seq[MAP_STORE_CAPACITY]=r.seq; s_identity_slot_seq[target]=r.seq;
     s_identity_seq=r.seq;
+    s_identity_age[target]=map_stamp_s();
     s_identity[s_identity_head]=r.entry; s_identity_head=(s_identity_head+1)%MAP_STORE_CAPACITY;
     return true;
 }
@@ -359,8 +430,10 @@ bool map_store_clear(void)
     if (s_identity_path[0] && unlink(s_identity_path) != 0 && errno != ENOENT) return false;
     memset(s_map, 0, sizeof(s_map));
     memset(s_slot_seq, 0, sizeof(s_slot_seq));
+    memset(s_slot_age, 0, sizeof(s_slot_age));
     s_head = 0; s_seq = 0; memset(&s_write_gate,0,sizeof(s_write_gate));
     memset(s_identity,0,sizeof(s_identity)); memset(s_identity_slot_seq,0,sizeof(s_identity_slot_seq));
+    memset(s_identity_age,0,sizeof(s_identity_age));
     s_identity_head=0; s_identity_seq=0; memset(&s_identity_write_gate,0,sizeof(s_identity_write_gate));
     return true;
 }

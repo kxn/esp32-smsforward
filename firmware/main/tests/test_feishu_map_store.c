@@ -1,10 +1,17 @@
 #include "../map_store.h"
 #include "../sim_identity_policy.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* The store protects mappings younger than SMSF_MAP_MIN_ENTRY_AGE_S from
+ * eviction, so the test drives the clock itself. */
+void map_store_test_set_clock(uint32_t (*fn)(void));
+static uint32_t s_clock = 100000u;
+static uint32_t test_clock(void) { return s_clock; }
 
 static void make_id(char *out, size_t len, int i)
 {
@@ -20,12 +27,14 @@ int main(void)
     remove(path);
     map_store_identity_path(path,sidecar_path,sizeof(sidecar_path));
     remove(sidecar_path);
+    map_store_test_set_clock(test_clock);
     if(!map_store_init(path)) return 1;
     char id[48], peer[32], record[40], iccid[24]="";
     int slot=-1;
     for(int i=0;i<MAP_STORE_CAPACITY;i++) {
         make_id(id,sizeof(id),i);
         if(!map_store_note(id,i%2,"+8613800000000","sms_test")) return 2;
+        s_clock += 60u;
     }
     if(!map_store_lookup("msg_000",&slot,peer,sizeof(peer),record,sizeof(record)) ||
        slot!=0 || strcmp(peer,"+8613800000000") || strcmp(record,"sms_test")) return 3;
@@ -58,6 +67,27 @@ int main(void)
     if(sim_identity_match(iccid,swapped,one_unreadable,&current_slot)!=SIM_IDENTITY_UNREADABLE) return 17;
     const char *absent[2]={"89860111111111111111","89860122222222222222"};
     if(sim_identity_match(iccid,absent,readable,&current_slot)!=SIM_IDENTITY_NO_MATCH) return 18;
+
+    /* Regression: a burst of traffic must not evict mappings the user is still
+     * reading. With every record younger than the floor the note is refused and
+     * the oldest mapping survives; once the records age out it goes through. */
+    if(!map_store_init(path)) return 43;
+    for(int i=0;i<MAP_STORE_CAPACITY;i++) {
+        make_id(id,sizeof(id),i);
+        if(!map_store_note(id,i%2,"+8613800000000","sms_burst")) return 44;
+    }
+    if(!map_store_lookup("msg_000",&slot,peer,sizeof(peer),record,sizeof(record))) return 45;
+    if(map_store_note("msg_burst_new",0,"+8613900000000","sms_burst_new")) return 46;
+    if(!map_store_note_deferred()) return 52;
+    if(!map_store_lookup("msg_000",&slot,peer,sizeof(peer),record,sizeof(record)) ||
+       strcmp(record,"sms_burst")) return 47;
+    if(map_store_lookup("msg_burst_new",NULL,NULL,0,NULL,0)) return 48;
+    s_clock += SMSF_MAP_MIN_ENTRY_AGE_S + 1u;
+    if(!map_store_note("msg_burst_new",0,"+8613900000000","sms_burst_new")) return 49;
+    if(map_store_lookup("msg_000",NULL,NULL,0,NULL,0)) return 50;
+    if(!map_store_lookup("msg_burst_new",&slot,peer,sizeof(peer),record,sizeof(record)) ||
+       strcmp(record,"sms_burst_new")) return 51;
+    if(map_store_note_deferred()) return 53;
 
     /* Regression: a transient write failure must not latch for the rest of the
      * boot. A missing directory makes every write fail while the store is
@@ -111,6 +141,6 @@ int main(void)
     (void)rmdir("map_blocked_dir");
     remove(path);
     remove(sidecar_path);
-    puts("PASS Feishu map wrap/reload, SIM identity binding, legacy invalidation, safe slot matching, and write-fault recovery");
+    puts("PASS Feishu map wrap/reload, SIM identity binding, legacy invalidation, safe slot matching, eviction floor, and write-fault recovery");
     return 0;
 }

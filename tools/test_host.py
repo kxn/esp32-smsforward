@@ -50,6 +50,10 @@ EXTRA_INCLUDES = {
     ROOT / "tools/test_mms_fetch.c": [ROOT / "tools/modem_fake"],
     ROOT / "tools/test_sms_seen.c": [ROOT / "tools/firmware_fake"],
 }
+# Tests that need a compile-time seam (for example a clock they control).
+EXTRA_FLAGS = {
+    MAIN / "tests/test_feishu_map_store.c": ["-DMAP_STORE_TEST_CLOCK"],
+}
 
 
 def main():
@@ -62,6 +66,7 @@ def main():
             executable = Path(folder) / (test.stem + (".exe" if os.name == "nt" else ""))
             subprocess.run([compiler, "-std=gnu17", "-Wall", "-Wextra", "-I", "firmware/main",
                             *(arg for folder in EXTRA_INCLUDES.get(test, []) for arg in ("-I", folder.as_posix())),
+                            *(EXTRA_FLAGS.get(test, [])),
                             test.relative_to(ROOT).as_posix(),
                             *((MAIN / name).relative_to(ROOT).as_posix() for name in modules),
                             "-o", executable.as_posix()], check=True, cwd=ROOT)

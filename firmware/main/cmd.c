@@ -78,6 +78,11 @@ bool cmd_current_iccid(int slot, char out[24])
     return parse_iccid(resp,out);
 }
 
+static const char *mid_or_dash(const char *msg_id)
+{
+    return msg_id && msg_id[0] ? msg_id : "-";
+}
+
 bool map_note_persisted(const char *msg_id, int slot, const char *peer, const char *record_id)
 {
     if (!msg_id || !msg_id[0] || slot < 0 || slot >= 2 || !peer || !peer[0] || !s_map_lock) return false;
@@ -87,7 +92,19 @@ bool map_note_persisted(const char *msg_id, int slot, const char *peer, const ch
     if (!cmd_current_iccid(slot,iccid)) return false;
     xSemaphoreTake(s_map_lock, portMAX_DELAY);
     bool ok=map_store_note_sim(msg_id,slot,peer,record_id,iccid);
+    bool deferred=map_store_note_deferred();
     xSemaphoreGive(s_map_lock);
+    if (deferred) {
+        /* Nothing was stored, but the SMS itself is already delivered: parking
+         * it for a retry would forward the same message to Feishu again. Let
+         * the delivery stand and tell the log why a quoted reply will not
+         * route until the table frees up. */
+        ESP_LOGW(TAG, "message map is full of fresh entries; %s is delivered but its quoted reply will be refused",
+                 record_id && record_id[0] ? record_id : mid_or_dash(msg_id));
+        return true;
+    }
+    if (!ok)
+        ESP_LOGW(TAG, "message map refused %s", record_id && record_id[0] ? record_id : mid_or_dash(msg_id));
     return ok;
 }
 
@@ -430,6 +447,20 @@ void cmd_handle(const char *open_id, const char *chat_id, const char *text,
                 return;
             }
             send_sms_receipt(matched_slot, peer, text, msg_id);
+            return;
+        }
+        /* The quoted notification is not in the map: it aged out, or it was
+         * never stored because the device rebooted first. Staying silent here
+         * looks like the device ignored the reply, so say what happened and
+         * how to still send the message. A quoted command line is left to the
+         * normal parser below. */
+        if (text[0] != '/') {
+            char line[192];
+            snprintf(line, sizeof(line),
+                     "引用的短信已不在映射表里（本机最多保留 %d 条，每条至少保留 %d 分钟），"
+                     "未发送；请用 /sms <本机号> <目标号码> <正文> 重发",
+                     MAP_STORE_CAPACITY, (int)(SMSF_MAP_MIN_ENTRY_AGE_S / 60));
+            reply(msg_id, line);
             return;
         }
     }
