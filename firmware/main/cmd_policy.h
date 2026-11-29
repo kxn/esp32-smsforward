@@ -24,8 +24,10 @@ static inline bool cmd_policy_dial_number(const char *raw, char *dial, size_t di
     digits[n] = '\0';
     /* Service short codes are legitimate SMS targets: banks answer 95533 and
      * carriers answer 10086/10010. Anything below five digits is not a
-     * dialable SMS destination in mainland China. */
-    if (*p || n < 5 || n > 15) return false;
+     * dialable SMS destination in mainland China. The upper bound is the
+     * TP-DA limit of 20 digits: SP ports add a channel suffix (1069 channels
+     * such as 10691776669559818 run to 17 digits), so 15 was too tight. */
+    if (*p || n < 5 || n > 20) return false;
     if (n == 11 && !international) {
         snprintf(dial, dial_len, "+86%s", digits);
         snprintf(display, display_len, "%s", digits);

@@ -49,6 +49,14 @@ int main(void)
     if (!cmd_policy_dial_number("10086", dial, sizeof(dial), display, sizeof(display)) ||
         strcmp(dial, "10086") != 0) return 18;
     if (cmd_policy_dial_number("110", dial, sizeof(dial), display, sizeof(display))) return 19;
+    /* SP ports carry a channel suffix, so 1069 numbers run past 15 digits. */
+    if (!cmd_policy_dial_number("10691776669559818", dial, sizeof(dial), display, sizeof(display)) ||
+        strcmp(dial, "10691776669559818") != 0 ||
+        strcmp(display, "10691776669559818") != 0) return 20;
+    if (!cmd_policy_dial_number("12345678901234567890", dial, sizeof(dial), display, sizeof(display)))
+        return 21;
+    if (cmd_policy_dial_number("123456789012345678901", dial, sizeof(dial), display, sizeof(display)))
+        return 22;
     if (!cmd_policy_dial_number("13800138000", dial, sizeof(dial), display, sizeof(display))) return 14;
     if (!cmd_policy_ccfc_voice("+CCFC: 1,1,\"+8613800138000\",145",1,dial)) return 8;
     if (cmd_policy_ccfc_voice("+CCFC: 1,1,\"+8613999999999\",145",1,dial)) return 9;
