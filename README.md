@@ -17,7 +17,7 @@
 
 ## 1. 下载并刷入固件
 
-1. 在发布页下载适用于你的硬件的压缩包并解压，保留解压后的目录结构：ESP32‑S3 板用 `esp32-smsforward-s3-ml307a.zip`，ESP32‑C3 板用 `esp32-smsforward-c3-ml307a.zip`。两个包不能混刷，板型标识和分区表都在镜像里核对过。 [GitHub Releases](https://github.com/kxn/esp32-smsforward/releases)
+1. 在发布页下载适用于你的硬件的压缩包并解压到同一个目录：ESP32‑S3 板用 `esp32-smsforward-s3-ml307a.zip`，ESP32‑C3 板用 `esp32-smsforward-c3-ml307a.zip`。包内文件是平铺的，`flash_args` 已按包内文件名写好，解压后无需改动。同一版本还附带 `SHA256SUMS.txt`，可用 `sha256sum -c`（macOS 用 `shasum -a 256 -c`）核对下载是否完整。两个包不能混刷，板型标识和分区表都在镜像里核对过。 [GitHub Releases](https://github.com/kxn/esp32-smsforward/releases)
 2. 用数据线把设备连到电脑，找到新增的串口。Windows 在「设备管理器 → 端口（COM 和 LPT）」查看。macOS 可执行 `ls /dev/cu.*`，Linux 可查看 `/dev/ttyACM*` 或 `/dev/ttyUSB*`。关闭占用串口的工具。
 3. 在解压目录打开终端。把 `COM3` 换成实际串口。如果启动 Python 用的是 `py` 或 `python3`，下方命令也相应替换 `python`。安装刷机工具，然后确认识别到的是 ESP32‑S3 和 8 MB Flash。
 
@@ -36,7 +36,7 @@
 
    ESP32‑C3 板读整片备份的长度是 `0x400000`。
 
-5. 在同一目录运行一次刷机命令。`flash_args` 随包提供，包含本版本的镜像地址和参数。等待工具写入并校验。若设备没有自动启动，按 RESET/EN 或重新插拔 USB。
+5. 在同一目录运行一次刷机命令。`flash_args` 随包提供，包含本版本的镜像地址和参数（包内还有同版 `.smsfw`，首次刷写用不到，留着给网页升级）。等待工具写入并校验。若设备没有自动启动，按 RESET/EN 或重新插拔 USB。
 
    ```sh
    python -m esptool --chip esp32s3 --port COM3 --baud 115200 write-flash '@flash_args'
@@ -247,14 +247,26 @@ cd firmware
 
 # ESP32-S3 板（8 MB Flash + 8 MB PSRAM）
 idf.py -B build -DIDF_TARGET=esp32s3 build
-python ../tools/pack_update.py build
+python ../tools/pack_update.py build   # 网页升级用的 .smsfw
+python ../tools/pack_usb.py build      # USB 刷写用的 .zip（含 flash_args）
 
 # ESP32-C3 板（4 MB Flash，无 PSRAM）
 idf.py -B build-c3 -DIDF_TARGET=esp32c3 -DSDKCONFIG=sdkconfig.c3 build
 python ../tools/pack_update.py build-c3
+python ../tools/pack_usb.py build-c3
 ```
 
-两个目标分开用各自的构建目录和 sdkconfig，互不覆盖。打包命令在构建目录旁生成对应名字的 `.smsfw`（`esp32-smsforward-s3-ml307a.smsfw` 或 `esp32-smsforward-c3-ml307a.smsfw`），可选择在命令末加上自定义的输出路径。打包工具会核对镜像中的项目、版本、板型标识和芯片型号，以及构建出的分区表。
+两个目标分开用各自的构建目录和 sdkconfig，互不覆盖。两个打包命令按构建目录里记录的目标生成对应文件名（`esp32-smsforward-s3-ml307a.smsfw`/`.zip` 或 `esp32-smsforward-c3-ml307a.smsfw`/`.zip`），可选择在命令末加上自定义的输出路径。`pack_update.py` 会核对镜像中的项目、版本、板型标识、芯片型号和分区表；`pack_usb.py` 把构建产出的镜像、`flash_args` 和同版 `.smsfw` 打成一个包，`flash_args` 里的路径会改成包内平铺后的文件名，所以解压后直接 `esptool write_flash @flash_args` 即可。
+
+发布页的文件由 GitHub Actions 构建，不需要本机打包：把 `firmware/version.txt` 改成新版本后打标签推送，工作流会跑 host 测试、双目标构建、两个打包脚本，再把 `.smsfw`、`.zip` 和 `SHA256SUMS.txt` 挂到对应 Release 上。
+
+```sh
+# 发布 v1.4.0：标签必须与 firmware/version.txt 一致，否则工作流直接失败
+git tag v1.4.0
+git push origin v1.4.0
+```
+
+在 Actions 页面手动运行 `Release` 工作流、`tag` 填 `v1.4.0` 也能发布；不填标签则只构建并上传临时产物，适合上线前验证流水线。工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)，日常检查见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
 刷机用 `python tools/flash.py --target esp32c3 --build`（或 `--target esp32s3`），它会按目标选择构建目录、调用 `idf.py`，再用 esptool 写入。ESP32‑C3 走 USB‑Serial/JTAG，esptool 自己就能让芯片进入下载模式，不需要按 BOOT；S3 板同样如此。也可以直接 `idf.py -B build-c3 -DIDF_TARGET=esp32c3 -DSDKCONFIG=sdkconfig.c3 -p COM3 flash monitor`。
 

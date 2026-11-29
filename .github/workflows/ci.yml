@@ -21,6 +21,8 @@ jobs:
       # ESP-IDF toolchain, so it is the cheapest gate on the delivery/recovery logic.
       - name: Host tests
         run: python tools/test_host.py
+      - name: Packer tests
+        run: python tools/test_pack_usb.py
       - name: Web syntax
         run: |
           node -e '
@@ -68,4 +70,5 @@ jobs:
           path: firmware
           command: >-
             idf.py -B ${{ matrix.builddir }} -DSDKCONFIG=${{ matrix.sdkconfig }} build &&
-            python ../tools/pack_update.py ${{ matrix.builddir }}
+            python ../tools/pack_update.py ${{ matrix.builddir }} &&
+            python ../tools/pack_usb.py ${{ matrix.builddir }}

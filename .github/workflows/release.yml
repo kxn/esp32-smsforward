@@ -1,0 +1,152 @@
+name: Release
+
+# Tag a commit and the packages are built here, not on a workstation:
+#   git tag v1.4.0 && git push origin v1.4.0
+# A manual run without a tag builds and uploads the artifacts only, which is the
+# way to test the pipeline before tagging.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (for example v1.4.0). Leave empty to build artifacts only.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      # The firmware bakes firmware/version.txt into the image, and the packer
+      # refuses anything older than 1.3.0, so a tag that disagrees with it would
+      # ship a package whose version nobody can match to the release page.
+      - name: Resolve the tag and compare it with version.txt
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < firmware/version.txt)"
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [ -n "$tag" ]; then
+            case "$tag" in
+              v*) ;;
+              *) echo "::error::release tags look like v1.4.0, got '$tag'"; exit 1 ;;
+            esac
+            if [ "${tag#v}" != "$version" ]; then
+              echo "::error::tag '$tag' does not match firmware/version.txt ('$version')"
+              exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "building version $version${tag:+, publishing as $tag}"
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Host tests
+        run: python tools/test_host.py
+      - name: Packer tests
+        run: python tools/test_pack_usb.py
+
+  build:
+    needs: [check, host-tests]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32s3
+            sdkconfig: sdkconfig
+            builddir: build
+          - target: esp32c3
+            sdkconfig: sdkconfig.c3
+            builddir: build-c3
+    steps:
+      - uses: actions/checkout@v7
+      # Both boards come from the same sources; the ESP-IDF action provides the
+      # toolchain, and the two packers below refuse a build whose partition
+      # table, chip id or board descriptor does not match the target.
+      - name: Build and pack ${{ matrix.target }}
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.2
+          target: ${{ matrix.target }}
+          path: firmware
+          command: >-
+            idf.py -B ${{ matrix.builddir }} -DSDKCONFIG=${{ matrix.sdkconfig }} build &&
+            python ../tools/pack_update.py ${{ matrix.builddir }} &&
+            python ../tools/pack_usb.py ${{ matrix.builddir }}
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          # The packers write next to the build directory, which is the action's
+          # working directory; the root-level patterns keep this working if that
+          # ever changes.
+          path: |
+            firmware/*.smsfw
+            firmware/*.zip
+            *.smsfw
+            *.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          sha256sum ./*.smsfw ./*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      # A tag pushed for the first time creates the release; re-running the
+      # workflow on an existing release only replaces the assets.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, replacing its assets"
+          else
+            gh release create "$TAG" \
+              --title "SMSF $VERSION" \
+              --generate-notes \
+              --target "${GITHUB_SHA}"
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release view "$TAG" --json url,assets \
+            --jq '.url, (.assets[] | "  \(.name)  \(.size) bytes")'
