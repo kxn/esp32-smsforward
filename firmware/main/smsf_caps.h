@@ -111,7 +111,9 @@
 #define SMSF_MODEM_UART_RX 1536
 #define SMSF_MODEM_UART_TX 512
 #define SMSF_MODEM_RX_TASK_STACK 3072
-#define SMSF_CONSOLE_TASK_STACK 6144
+/* The console task can post to Feishu too (the fsend command), so it needs the
+ * same TLS headroom as the other posting paths. */
+#define SMSF_CONSOLE_TASK_STACK 8192
 #define SMSF_CONSOLE_RX_BUF 1024
 #define SMSF_CONSOLE_TX_BUF 1024
 /* net_task fetches the websocket endpoint over HTTPS, so a whole TLS handshake
@@ -138,7 +140,10 @@
  * C3 is 928 B (ring) and 1 608 B (spool), so 3 KiB still leaves more than a
  * kilobyte of slack and keeps 6 KiB for the TLS handshake instead. */
 #define SMSF_SMS_RING_TASK_STACK 3072
-#define SMSF_SPOOL_TASK_STACK 2560
+/* The spool task is the one that replays parked messages, and replaying means
+ * posting over HTTPS, so this stack has to carry a TLS handshake. 2.5 KiB only
+ * covered the park path and crashed on the first replay after a phone call. */
+#define SMSF_SPOOL_TASK_STACK 8192
 /* The two SMS timer tasks only reformat a PDU and retry a send. */
 #define SMSF_SMS_TIMER_TASK_STACK 2048
 /* The management server (task stack + sockets + request buffers) is started only
