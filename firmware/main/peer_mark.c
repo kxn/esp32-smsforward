@@ -10,12 +10,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "peer_mark_core.h"
+#include "smsf_caps.h"
 
 static const char *TAG = "peer_mark";
 
 /* Responses are small JSON documents; anything larger is not a mark reply. */
 #define RESPONSE_MAX 2048
-#define CACHE_ENTRIES 32
+#define CACHE_ENTRIES SMSF_PEER_MARK_CACHE
 /* A real mark rarely disappears within a day; "no mark" is re-asked sooner so a
  * number that gets reported today shows up tomorrow. */
 #define CACHE_TTL_MS (24 * 60 * 60 * 1000LL)

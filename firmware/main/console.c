@@ -364,7 +364,14 @@ static void cmd_peer(const char *args)
     while (*p == ' ') p++;
     i = 0;
     while (*p && *p != ' ' && i + 1 < sizeof(cid)) cid[i++] = *p++;
-    if (!oid[0]) { printf("usage: peer <open_id> [chat_id]\n"); return; }
+    if (!oid[0]) {
+        const app_cfg_t *cur = cfg_get();
+        printf("peer: open_id=%s chat_id=%s\n",
+               cur->open_id[0] ? cur->open_id : "(unset)",
+               cur->chat_id[0] ? cur->chat_id : "(unset)");
+        printf("usage: peer <open_id> [chat_id]\n");
+        return;
+    }
     app_cfg_t *c = cfg_mut();
     strlcpy(c->open_id, oid, sizeof(c->open_id));
     if (cid[0]) strlcpy(c->chat_id, cid, sizeof(c->chat_id));
@@ -424,6 +431,7 @@ static void cmd_net(void)
     printf("feishu : %s, ws=%s\n", feishu_configured() ? "configured" : "not configured",
            feishu_ws_connected() ? "online" : "offline");
     printf("peer   : %s\n", c->open_id[0] ? "configured" : "(none)");
+    if (c->chat_id[0]) printf("chat   : %s\n", c->chat_id);
     printf("-----------\n");
 }
 
@@ -490,6 +498,8 @@ static void handle_line(char *line)
         cmd_sendt(line + 6);
     } else if (!strncmp(line, "send ", 5)) {
         cmd_send(line + 5);
+    } else if (!strcmp(line, "peer")) {
+        cmd_peer("");
     } else if (!strncmp(line, "peer ", 5)) {
         cmd_peer(line + 5);
     } else if (!strncmp(line, "wifi ", 5)) {

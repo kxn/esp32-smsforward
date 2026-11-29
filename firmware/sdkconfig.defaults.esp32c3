@@ -87,8 +87,8 @@ CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 # Same story for the lwIP and netif side: a single station link with one
 # websocket and the local web server does not need ten sockets or a 3 KiB
 # tcpip task.
-CONFIG_LWIP_MAX_SOCKETS=6
-CONFIG_LWIP_MAX_ACTIVE_TCP=6
+CONFIG_LWIP_MAX_SOCKETS=8
+CONFIG_LWIP_MAX_ACTIVE_TCP=8
 CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2560
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=6
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=6

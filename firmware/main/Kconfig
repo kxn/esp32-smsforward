@@ -65,7 +65,7 @@ menu "SMS Forward"
         int "Delivered-SMS journal capacity (records)"
         range 32 4096
         default 512 if IDF_TARGET_ESP32S3
-        default 64 if IDF_TARGET_ESP32C3
+        default 32 if IDF_TARGET_ESP32C3
         default 512
         help
             Ring of already forwarded SMS hashes, kept in RAM and mirrored to a
@@ -76,11 +76,22 @@ menu "SMS Forward"
         int "Feishu event de-duplication window (ids)"
         range 8 1024
         default 64 if IDF_TARGET_ESP32S3
-        default 16 if IDF_TARGET_ESP32C3
+        default 8 if IDF_TARGET_ESP32C3
         default 64
         help
             Number of recent Feishu event ids remembered so a redelivered event
             is not answered twice. 80 static bytes per id.
+
+    config SMSF_PEER_MARK_CACHE
+        int "Number-to-label lookups cached in RAM"
+        range 2 128
+        default 32 if IDF_TARGET_ESP32S3
+        default 8 if IDF_TARGET_ESP32C3
+        default 32
+        help
+            Phone-number labels fetched from Feishu are cached for a day so a
+            repeated number costs no request. 88 static bytes per entry, so the
+            board without PSRAM keeps a short cache and refetches on a miss.
 
     config SMSF_MMS_BODY_MAX_KIB
         int "Largest MMS body accepted (KiB)"
@@ -106,14 +117,13 @@ menu "SMS Forward"
 
     config SMSF_FEISHU_WS
     bool "Keep a Feishu websocket connection for remote commands"
-    default y if IDF_TARGET_ESP32S3
-    default n
+    default y
     help
         The websocket carries the Feishu-to-SMS direction and the health
-        notices. A live session on the ESP32-C3 holds about 50 KiB of internal
-        RAM, which is more than the two modems and the SMS service need
-        together, so the C3 build forwards incoming SMS over plain HTTPS
-        requests and leaves remote commands to the PSRAM board.
+        notices. A live session costs about 39 KiB of internal RAM on the
+        ESP32-C3, which fits now that the file system no longer reserves a FAT
+        cache; turn it off to fall back to the interval poll below, which reads
+        the same commands from the bot's direct chat every few seconds.
 
     config SMSF_FEISHU_POLL_SECONDS
     int "Seconds between two Feishu command polls"

@@ -55,14 +55,18 @@ typedef struct {
 } write_gate_t;
 
 static map_entry_t s_map[MAP_STORE_CAPACITY] MAP_EXT_RAM;
-static map_disk_record_t s_disk[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
+/* Slot order table: one sequence number per file slot, 0 meaning "no valid
+ * record there". The record payloads stay on flash and are read back on
+ * demand, which keeps the RAM footprint at 8 bytes per slot instead of the
+ * 144-byte record the store used to mirror. */
+static uint64_t s_slot_seq[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
 static char s_path[128];
 static char s_identity_path[128];
 static size_t s_head;
 static uint64_t s_seq;
 static write_gate_t s_write_gate;
 static map_identity_t s_identity[MAP_STORE_CAPACITY] MAP_EXT_RAM;
-static map_identity_record_t s_identity_disk[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
+static uint64_t s_identity_slot_seq[MAP_STORE_CAPACITY + 1] MAP_EXT_RAM;
 static size_t s_identity_head;
 static uint64_t s_identity_seq;
 static write_gate_t s_identity_write_gate;
@@ -127,6 +131,32 @@ static bool flush_record(FILE *fp, size_t slot, const map_disk_record_t *r)
     return fsync(fileno(fp))==0;
 }
 
+static bool map_record_valid(const map_disk_record_t *r)
+{
+    return memcmp(r->magic,"MPR1",4)==0 && r->version==1 && r->seq>0 && r->entry.msg_id[0] &&
+           r->entry.slot>=0 && r->entry.slot<2 && r->checksum==checksum(r);
+}
+
+static bool identity_record_valid(const map_identity_record_t *r)
+{
+    return memcmp(r->magic,"MSI1",4)==0 && r->version==1 && r->seq>0 && r->entry.msg_id[0] &&
+           r->checksum==identity_checksum(r);
+}
+
+static bool read_map_record(FILE *fp, size_t slot, map_disk_record_t *out)
+{
+    if(fseek(fp,(long)(slot*sizeof(*out)),SEEK_SET)!=0) return false;
+    if(fread(out,1,sizeof(*out),fp)!=sizeof(*out)) return false;
+    return map_record_valid(out);
+}
+
+static bool read_identity_record(FILE *fp, size_t slot, map_identity_record_t *out)
+{
+    if(fseek(fp,(long)(slot*sizeof(*out)),SEEK_SET)!=0) return false;
+    if(fread(out,1,sizeof(*out),fp)!=sizeof(*out)) return false;
+    return identity_record_valid(out);
+}
+
 static bool gate_short_circuited(const write_gate_t *g)
 {
     return g->fails>=MAP_STORE_FAIL_LATCH;
@@ -163,49 +193,59 @@ bool map_store_init(const char *path)
     if(!path || !path[0] || strlen(path)>=sizeof(s_path) ||
        !map_store_identity_path(path,s_identity_path,sizeof(s_identity_path))) return false;
     copy_string(s_path,sizeof(s_path),path);
-    memset(s_map,0,sizeof(s_map)); memset(s_disk,0,sizeof(s_disk));
+    memset(s_map,0,sizeof(s_map)); memset(s_slot_seq,0,sizeof(s_slot_seq));
     s_head=0; s_seq=0; memset(&s_write_gate,0,sizeof(s_write_gate));
-    memset(s_identity,0,sizeof(s_identity)); memset(s_identity_disk,0,sizeof(s_identity_disk));
+    memset(s_identity,0,sizeof(s_identity)); memset(s_identity_slot_seq,0,sizeof(s_identity_slot_seq));
     s_identity_head=0; s_identity_seq=0; memset(&s_identity_write_gate,0,sizeof(s_identity_write_gate));
     FILE *fp=fopen(s_path,"rb");
     if(fp) {
+        map_disk_record_t r;
         for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
-            map_disk_record_t r;
             if(fseek(fp,(long)(i*sizeof(r)),SEEK_SET)!=0 || fread(&r,1,sizeof(r),fp)!=sizeof(r)) break;
-            if(memcmp(r.magic,"MPR1",4)==0 && r.version==1 && r.seq>0 && r.entry.msg_id[0] &&
-               r.entry.slot>=0 && r.entry.slot<2 && r.checksum==checksum(&r)) s_disk[i]=r;
+            if(map_record_valid(&r)) s_slot_seq[i]=r.seq;
         }
         fclose(fp);
     }
     uint64_t last=0; size_t count=0;
-    for(size_t n=0;n<MAP_STORE_CAPACITY;n++) {
-        size_t best=MAP_STORE_CAPACITY+1; uint64_t best_seq=UINT64_MAX;
-        for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
-            if(s_disk[i].seq>last && s_disk[i].seq<best_seq) { best=i; best_seq=s_disk[i].seq; }
+    fp=fopen(s_path,"rb");
+    if(fp) {
+        for(size_t n=0;n<MAP_STORE_CAPACITY;n++) {
+            size_t best=MAP_STORE_CAPACITY+1; uint64_t best_seq=UINT64_MAX;
+            for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
+                if(s_slot_seq[i]>last && s_slot_seq[i]<best_seq) { best=i; best_seq=s_slot_seq[i]; }
+            }
+            if(best==MAP_STORE_CAPACITY+1) break;
+            map_disk_record_t r;
+            if(!read_map_record(fp,best,&r)) break;
+            s_map[count++]=r.entry; last=best_seq;
         }
-        if(best==MAP_STORE_CAPACITY+1) break;
-        s_map[count++]=s_disk[best].entry; last=best_seq;
+        fclose(fp);
     }
     s_seq=last; s_head=count%MAP_STORE_CAPACITY;
 
     fp=fopen(s_identity_path,"rb");
     if(fp) {
+        map_identity_record_t r;
         for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
-            map_identity_record_t r;
             if(fseek(fp,(long)(i*sizeof(r)),SEEK_SET)!=0 || fread(&r,1,sizeof(r),fp)!=sizeof(r)) break;
-            if(memcmp(r.magic,"MSI1",4)==0 && r.version==1 && r.seq>0 && r.entry.msg_id[0] &&
-               r.checksum==identity_checksum(&r)) s_identity_disk[i]=r;
+            if(identity_record_valid(&r)) s_identity_slot_seq[i]=r.seq;
         }
         fclose(fp);
     }
     last=0; count=0;
-    for(size_t n=0;n<MAP_STORE_CAPACITY;n++) {
-        size_t best=MAP_STORE_CAPACITY+1; uint64_t best_seq=UINT64_MAX;
-        for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
-            if(s_identity_disk[i].seq>last && s_identity_disk[i].seq<best_seq) { best=i; best_seq=s_identity_disk[i].seq; }
+    fp=fopen(s_identity_path,"rb");
+    if(fp) {
+        for(size_t n=0;n<MAP_STORE_CAPACITY;n++) {
+            size_t best=MAP_STORE_CAPACITY+1; uint64_t best_seq=UINT64_MAX;
+            for(size_t i=0;i<MAP_STORE_CAPACITY+1;i++) {
+                if(s_identity_slot_seq[i]>last && s_identity_slot_seq[i]<best_seq) { best=i; best_seq=s_identity_slot_seq[i]; }
+            }
+            if(best==MAP_STORE_CAPACITY+1) break;
+            map_identity_record_t r;
+            if(!read_identity_record(fp,best,&r)) break;
+            s_identity[count++]=r.entry; last=best_seq;
         }
-        if(best==MAP_STORE_CAPACITY+1) break;
-        s_identity[count++]=s_identity_disk[best].entry; last=best_seq;
+        fclose(fp);
     }
     s_identity_seq=last; s_identity_head=count%MAP_STORE_CAPACITY;
     return true;
@@ -220,8 +260,8 @@ bool map_store_note(const char *msg_id, int slot, const char *peer, const char *
     if(!fp) { gate_note_result(&s_write_gate,false); return false; }
     size_t target=MAP_STORE_CAPACITY; uint64_t oldest=UINT64_MAX;
     for(size_t i=0;i<MAP_STORE_CAPACITY;i++) {
-        if(memcmp(s_disk[i].magic,"MPR1",4)!=0) { target=i; break; }
-        if(s_disk[i].seq<oldest) { oldest=s_disk[i].seq; target=i; }
+        if(s_slot_seq[i]==0) { target=i; break; }
+        if(s_slot_seq[i]<oldest) { oldest=s_slot_seq[i]; target=i; }
     }
     map_disk_record_t r={0};
     memcpy(r.magic,"MPR1",4); r.version=1; r.seq=s_seq+1;
@@ -236,7 +276,7 @@ bool map_store_note(const char *msg_id, int slot, const char *peer, const char *
     if(fclose(fp)!=0) ok=false;
     if(!ok) { gate_note_result(&s_write_gate,false); return false; }
     gate_note_result(&s_write_gate,true);
-    s_disk[MAP_STORE_CAPACITY]=r; s_disk[target]=r; s_seq=r.seq;
+    s_slot_seq[MAP_STORE_CAPACITY]=r.seq; s_slot_seq[target]=r.seq; s_seq=r.seq;
     s_map[s_head]=r.entry; s_head=(s_head+1)%MAP_STORE_CAPACITY;
     return true;
 }
@@ -250,8 +290,8 @@ static bool identity_note(const char *msg_id, const char *iccid)
     if(!fp) { gate_note_result(&s_identity_write_gate,false); return false; }
     size_t target=MAP_STORE_CAPACITY; uint64_t oldest=UINT64_MAX;
     for(size_t i=0;i<MAP_STORE_CAPACITY;i++) {
-        if(memcmp(s_identity_disk[i].magic,"MSI1",4)!=0) { target=i; break; }
-        if(s_identity_disk[i].seq<oldest) { oldest=s_identity_disk[i].seq; target=i; }
+        if(s_identity_slot_seq[i]==0) { target=i; break; }
+        if(s_identity_slot_seq[i]<oldest) { oldest=s_identity_slot_seq[i]; target=i; }
     }
     map_identity_record_t r={0};
     memcpy(r.magic,"MSI1",4); r.version=1; r.seq=s_identity_seq+1;
@@ -269,7 +309,8 @@ static bool identity_note(const char *msg_id, const char *iccid)
     if(fclose(fp)!=0) ok=false;
     if(!ok) { gate_note_result(&s_identity_write_gate,false); return false; }
     gate_note_result(&s_identity_write_gate,true);
-    s_identity_disk[MAP_STORE_CAPACITY]=r; s_identity_disk[target]=r; s_identity_seq=r.seq;
+    s_identity_slot_seq[MAP_STORE_CAPACITY]=r.seq; s_identity_slot_seq[target]=r.seq;
+    s_identity_seq=r.seq;
     s_identity[s_identity_head]=r.entry; s_identity_head=(s_identity_head+1)%MAP_STORE_CAPACITY;
     return true;
 }
@@ -317,9 +358,9 @@ bool map_store_clear(void)
     if (s_path[0] && unlink(s_path) != 0 && errno != ENOENT) return false;
     if (s_identity_path[0] && unlink(s_identity_path) != 0 && errno != ENOENT) return false;
     memset(s_map, 0, sizeof(s_map));
-    memset(s_disk, 0, sizeof(s_disk));
+    memset(s_slot_seq, 0, sizeof(s_slot_seq));
     s_head = 0; s_seq = 0; memset(&s_write_gate,0,sizeof(s_write_gate));
-    memset(s_identity,0,sizeof(s_identity)); memset(s_identity_disk,0,sizeof(s_identity_disk));
+    memset(s_identity,0,sizeof(s_identity)); memset(s_identity_slot_seq,0,sizeof(s_identity_slot_seq));
     s_identity_head=0; s_identity_seq=0; memset(&s_identity_write_gate,0,sizeof(s_identity_write_gate));
     return true;
 }

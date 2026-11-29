@@ -99,6 +99,7 @@
 #define SMSF_FEISHU_WS_TASK_STACK 8192
 #define SMSF_FEISHU_WS_BUFFER 8192
 #define SMSF_FEISHU_EVENT_TASK_STACK 16384
+#define SMSF_LAN_HTTPD_STACK 8192
 #define SMSF_SMS_RING_TASK_STACK 12288
 #define SMSF_SPOOL_TASK_STACK 12288
 #define SMSF_SMS_TIMER_TASK_STACK 3072
@@ -126,7 +127,13 @@
  * still holds two full-size frames of a chat message batch. */
 #define SMSF_FEISHU_WS_TASK_STACK 6144
 #define SMSF_FEISHU_WS_BUFFER 4096
-#define SMSF_FEISHU_EVENT_TASK_STACK 4096
+/* The websocket event handler answers commands itself, so it runs a full TLS
+ * handshake on its own stack. A 4 KiB stack overflowed the moment a real
+ * command arrived, which is why this one matches the net task above. */
+#define SMSF_FEISHU_EVENT_TASK_STACK 8192
+/* The LAN page does its JSON building and logging on the httpd task; a page
+ * load with two RPC calls overflowed a 4 KiB stack on the C3. */
+#define SMSF_LAN_HTTPD_STACK 8192
 /* Both workers were sized for the PSRAM board. Measured high-water use on the
  * C3 is 928 B (ring) and 1 608 B (spool), so 3 KiB still leaves more than a
  * kilobyte of slack and keeps 6 KiB for the TLS handshake instead. */
@@ -208,6 +215,14 @@
 #define SMSF_SMS_SEEN_CAP CONFIG_SMSF_SMS_SEEN_CAP
 #else
 #define SMSF_SMS_SEEN_CAP 512
+#endif
+#endif
+
+#ifndef SMSF_PEER_MARK_CACHE
+#if defined(CONFIG_SMSF_PEER_MARK_CACHE)
+#define SMSF_PEER_MARK_CACHE CONFIG_SMSF_PEER_MARK_CACHE
+#else
+#define SMSF_PEER_MARK_CACHE 32
 #endif
 #endif
 
