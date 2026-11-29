@@ -223,8 +223,7 @@ config SMSF_DEFER_WORKERS
         config SMSF_HEALTH_TASK_STACK
             int "Modem health task stack (bytes)"
             range 2048 8192
-            default 4096 if IDF_TARGET_ESP32S3
-            default 3584
+            default 4096
 
         config SMSF_NET_SUPERVISOR_STACK
             int "Wi-Fi supervisor task stack (bytes)"
@@ -268,9 +267,12 @@ config SMSF_DEFER_WORKERS
 
         config SMSF_BLE_CMD_TASK_STACK
             int "BLE provisioning command task stack (bytes)"
-            range 2048 8192
-            default 6144 if IDF_TARGET_ESP32S3
-            default 4096
+            range 4096 8192
+            default 6144
+            help
+                Runs the BLE provisioning RPC and its post-reply action, which
+                for a Wi-Fi change is esp_wifi_init() on this very task. Both
+                targets keep 6144 B for that reason.
 
         config SMSF_SMS_ASSEMBLY_MAX_BYTES
             int "Longest SMS text assembled in RAM (bytes)"
@@ -382,7 +384,7 @@ config SMSF_DEFER_WORKERS
                 A short pulse only resets a healthy module; a wedged SIM
                 interface needs the supply drained for over a second before the
                 card can be probed again. Both boards carry the same carrier
-                board and modules, so both use the long hold - 1.4 seconds once
+                board and modules, so both use the long hold - 1500 ms once
                 per power cycle is cheaper than a modem that never comes back.
                 The console "powercycle" command uses the same value.
 

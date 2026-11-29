@@ -74,17 +74,16 @@ static const esp_partition_t *upgrade_slot(void)
     const esp_partition_t *boot = esp_ota_get_boot_partition();
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!running || !boot || boot->address != running->address || !slot ||
-        running->address == slot->address || running->size != FIRMWARE_IMAGE_MAX ||
-        slot->size != FIRMWARE_IMAGE_MAX || esp_ota_get_app_partition_count() != 2)
+        running->address == slot->address || running->size != slot->size ||
+        esp_ota_get_app_partition_count() != 2)
         return NULL;
+    /* Two equal OTA slots is all the layout has to guarantee.  The 8 MB S3 keeps
+     * them at 0x20000 and 0x600000, the 4 MB C3 at 0x20000 and 0x230000, so the
+     * addresses come from the partition table and never from this file. */
     bool running_ota0 = running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
-                        running->address == 0x20000 &&
-                        slot->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 &&
-                        slot->address == 0x600000;
+                        slot->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1;
     bool running_ota1 = running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 &&
-                        running->address == 0x600000 &&
-                        slot->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
-                        slot->address == 0x20000;
+                        slot->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0;
     if (!running_ota0 && !running_ota1) return NULL;
     esp_ota_img_states_t state;
     /* The installed slot must already be a bootable rollback target.
@@ -226,8 +225,10 @@ firmware_result_t firmware_upload(size_t content_len, firmware_read_fn read,
         return FIRMWARE_SIZE;
     if (!claim(FIRMWARE_UPLOADING)) return FIRMWARE_BUSY;
     const esp_partition_t *slot = upgrade_slot();
-    firmware_result_t result = slot ? receive_package(slot, content_len, read, ctx, version)
-                                    : FIRMWARE_UNAVAILABLE;
+    firmware_result_t result;
+    if (!slot) result = FIRMWARE_UNAVAILABLE;
+    else if (content_len > FIRMWARE_HEADER_SIZE + slot->size) result = FIRMWARE_SIZE;
+    else result = receive_package(slot, content_len, read, ctx, version);
     atomic_store(&s_operation, result == FIRMWARE_OK ? FIRMWARE_RESTARTING : FIRMWARE_IDLE);
     return result;
 }

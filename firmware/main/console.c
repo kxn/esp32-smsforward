@@ -127,6 +127,9 @@ static void cmd_info(void)
 #endif
     printf("board    : %s (%s)\n", SMSF_BOARD_LAYOUT, SMSF_BOARD_VARIANT);
     printf("uptime   : %lu s\n", (unsigned long)(xTaskGetTickCount() / 1000));
+    /* The upload slot is what the web UI offers: two equal OTA partitions that
+     * the bootloader can roll back between, on either board layout. */
+    printf("ota      : upload=%s\n", firmware_can_upload() ? "yes" : "no");
     char power[96];
     power_policy_status(power, sizeof(power));
     printf("power    : %s\n", power);

@@ -24,7 +24,9 @@ static wl_handle_t s_wl = WL_INVALID_HANDLE;
  * caches, but silently wiping them would lose the pending-delivery spool. */
 static bool partition_is_erased(const esp_partition_t *p)
 {
-    uint8_t buf[4096];
+    /* 1 KiB chunks: this runs on the 6 KiB main task stack, and its result only
+     * matters on the boot that has to decide whether a format is safe. */
+    uint8_t buf[1024];
     for (size_t off = 0; off < p->size; off += sizeof(buf)) {
         size_t n = p->size - off;
         if (n > sizeof(buf)) n = sizeof(buf);
@@ -78,8 +80,18 @@ esp_err_t storage_mount(void)
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
         ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
     if (!p) return ESP_ERR_NOT_FOUND;
+#if CONFIG_SMSF_STORAGE_LITTLEFS
+    /* Only a volume that was never written to may be formatted, but littlefs
+     * lets the mount fail first, so the scan is skipped on every normal boot. */
+    esp_err_t e = mount_backend(p, false);
+    if (e != ESP_OK && partition_is_erased(p)) {
+        ESP_LOGW(TAG, "volume was never written; formatting it now");
+        e = mount_backend(p, true);
+    }
+#else
     bool erased = partition_is_erased(p);
     esp_err_t e = mount_backend(p, erased);
+#endif
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "filesystem mount failed (%s); stores keep their RAM copies only",
                  esp_err_to_name(e));

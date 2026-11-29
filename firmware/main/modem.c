@@ -261,7 +261,8 @@ esp_err_t modem_init(modem_t *m, int idx)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&io));
-    gpio_set_level(m->pin.rst, SMSF_MODEM_EN_IDLE_LEVEL);
+    m->en_idle_level = SMSF_MODEM_EN_IDLE_LEVEL;
+    gpio_set_level(m->pin.rst, m->en_idle_level);
 
     xTaskCreate(rx_task, m->pin.name, SMSF_MODEM_RX_TASK_STACK, m, 12, NULL);
     ESP_LOGI(TAG, "%s uart%d TX=%d RX=%d RST=%d", m->pin.name, m->uart,
@@ -538,6 +539,7 @@ void modem_power_cycle(modem_t *m, int en_idle_level)
 {
     /* Pulse the enable line away from its running level: a power-cycle on the
      * C3 carrier board (EN high = powered) and a reset pulse on the S3 board. */
+    m->en_idle_level = en_idle_level;
     gpio_set_level(m->pin.rst, en_idle_level ? 0 : 1);
     vTaskDelay(pdMS_TO_TICKS(SMSF_MODEM_EN_HOLD_MS));
     gpio_set_level(m->pin.rst, en_idle_level);
@@ -547,6 +549,7 @@ void modem_hard_reset(modem_t *m, int en_idle_level, uint32_t hold_ms)
 {
     /* A short pulse is enough for a healthy module, but a wedged SIM interface
      * needs the enable line held off long enough to drain the supply. */
+    m->en_idle_level = en_idle_level;
     gpio_set_level(m->pin.rst, en_idle_level ? 0 : 1);
     vTaskDelay(pdMS_TO_TICKS(hold_ms));
     gpio_set_level(m->pin.rst, en_idle_level);
@@ -559,7 +562,7 @@ esp_err_t modem_reset_hw(modem_t *m)
         ESP_LOGW(TAG, "%s reset skipped: modem busy", modem_name(m));
         return ESP_ERR_TIMEOUT;
     }
-    modem_power_cycle(m, SMSF_MODEM_EN_IDLE_LEVEL);
+    modem_power_cycle(m, m->en_idle_level);
     vTaskDelay(pdMS_TO_TICKS(300));
     uart_flush_input(m->uart);
     taskENTER_CRITICAL(&m->rx_mux);

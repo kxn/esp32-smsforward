@@ -16,8 +16,8 @@ const smsf_board_desc_t smsf_board_descriptor = {
 static const esp_app_desc_t app = {
     .magic_word = ESP_APP_DESC_MAGIC_WORD, .version = "1.2.3", .project_name = "newsmsforward",
 };
-static const esp_partition_t ota0 = { ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x20000, FIRMWARE_IMAGE_MAX };
-static const esp_partition_t ota1 = { ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x600000, FIRMWARE_IMAGE_MAX };
+static esp_partition_t ota0 = { ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x20000, FIRMWARE_IMAGE_MAX };
+static esp_partition_t ota1 = { ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x600000, FIRMWARE_IMAGE_MAX };
 static const esp_partition_t *boot = &ota0;
 static esp_ota_img_states_t state = ESP_OTA_IMG_VALID;
 static bool no_ota_state;
@@ -226,6 +226,19 @@ int main(void)
     make_package();
     assert(strcmp(firmware_version(), app.version) == 0);
     assert(firmware_can_upload());
+
+    /* The 4 MB C3 keeps its slots at 0x20000 and 0x230000, so the geometry test
+     * has to follow the partition table instead of the S3 addresses. */
+    ota1.address = 0x230000;
+    ota0.size = ota1.size = 0x1d0000;
+    assert(firmware_can_upload());
+    assert(upload(0x1d0000 + HEADER_LEN + 1, sizeof(package)) == FIRMWARE_SIZE);
+    ota1.size = FIRMWARE_IMAGE_MAX;  /* unequal slots cannot roll back into each other */
+    assert(!firmware_can_upload());
+    ota0.size = ota1.size = FIRMWARE_IMAGE_MAX;
+    ota1.address = 0x600000;
+    assert(firmware_can_upload());
+
     assert(firmware_restart_reserve());
     assert(upload(sizeof(package), sizeof(package)) == FIRMWARE_BUSY);
     firmware_restart_release();

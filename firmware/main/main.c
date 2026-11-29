@@ -404,7 +404,13 @@ static bool modem_reprobe_map(int idx)
  * roughly 60 KiB that is free before either starts, but not at the same time, so
  * the modem bring-up waits for the websocket to be up (or for this deadline). */
 static volatile bool s_feishu_online;
+#if SMSF_LAN_MIN_FREE_HEAP > 0
 #define MODEM_WAIT_FOR_LINK_MS 25000
+#else
+/* The PSRAM board has room for both peaks at once, and an outage must not delay
+ * SMS reception behind a link that is not going to come up. */
+#define MODEM_WAIT_FOR_LINK_MS 0
+#endif
 
 static void modems_boot_task(void *arg)
 {
@@ -495,7 +501,12 @@ static void net_task(void *arg)
     /* The management server costs about 9 KiB of heap; let the Feishu handshake
      * have that memory first and only expose the web UI once the link is up (or
      * when it is clearly not going to come up and the UI is the only way in). */
+#if SMSF_LAN_MIN_FREE_HEAP > 0
     const int64_t lan_deadline_us = esp_timer_get_time() + 60000000;
+#else
+    /* The PSRAM board can serve the page while the link is still coming up. */
+    const int64_t lan_deadline_us = 0;
+#endif
     while (1) {
         const app_cfg_t *cfg = cfg_get();
         int64_t now = esp_timer_get_time() / 1000;
@@ -606,6 +617,7 @@ static void workers_start(void)
  * Wi-Fi plus Feishu session before the setup is committed. */
 #define SETUP_GRACE_MS 8000
 #define SETUP_HANDOVER_WAIT_MS 10000
+#define SETUP_LINK_WAIT_MS 45000
 
 static bool setup_saved_matches(const app_cfg_t *cfg)
 {
@@ -615,6 +627,21 @@ static bool setup_saved_matches(const app_cfg_t *cfg)
            strcmp(saved.wifi_ssid, cfg->wifi_ssid) == 0 &&
            strcmp(saved.app_id, cfg->app_id) == 0 &&
            strcmp(saved.app_secret, cfg->app_secret) == 0;
+}
+
+/* Releasing Bluetooth is one-way until the next boot, so the credentials have to
+ * prove themselves first: a mistyped password would otherwise leave a device that
+ * is "provisioned" with no address and no way back in over the air. */
+static bool setup_link_ready(void)
+{
+    ESP_LOGI(TAG, "waiting up to %d ms for an IP with the stored credentials",
+             SETUP_LINK_WAIT_MS);
+    int64_t deadline = esp_timer_get_time() + (int64_t)SETUP_LINK_WAIT_MS * 1000;
+    while (esp_timer_get_time() < deadline) {
+        if (wifi_connected()) return true;
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    return false;
 }
 
 static bool setup_hand_over(void)
@@ -640,9 +667,15 @@ static bool setup_hand_over(void)
 
 static void setup_restart(void)
 {
+    uint32_t wait_ms = 500;
     for (;;) {
         if (!firmware_restart_reserve()) {
-            vTaskDelay(pdMS_TO_TICKS(500));
+            /* Only the firmware update path holds the restart slot; saying so is
+             * better than looping silently behind a Bluetooth link that is gone. */
+            ESP_LOGW(TAG, "restart deferred: firmware update in progress, retrying in %u ms",
+                     (unsigned)wait_ms);
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
+            wait_ms = wait_ms < 8000 ? wait_ms * 2 : 8000;
             continue;
         }
         sms_spool_persist();
@@ -660,6 +693,12 @@ static void setup_wait_task(void *arg)
              * setup, or the console did. Take the same handover path so BLE is
              * released first. */
             ESP_LOGI(TAG, "setup stored, entering forwarding mode");
+            if (!setup_link_ready()) {
+                ESP_LOGE(TAG, "stored credentials did not give an IP; keeping Bluetooth up");
+                (void)cfg_clear_setup();
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                continue;
+            }
             if (setup_hand_over()) break;
             setup_restart();
         }
@@ -675,6 +714,12 @@ static void setup_wait_task(void *arg)
                  * provisioning transport: stay in provisioning mode and retry. */
                 ESP_LOGE(TAG, "stored setup does not read back; staying in provisioning mode");
                 vTaskDelay(pdMS_TO_TICKS(5000));
+                continue;
+            }
+            if (!setup_link_ready()) {
+                ESP_LOGE(TAG, "stored credentials did not give an IP; keeping Bluetooth up");
+                (void)cfg_clear_setup();
+                vTaskDelay(pdMS_TO_TICKS(2000));
                 continue;
             }
             ESP_LOGI(TAG, "setup saved and verified, forwarding mode in %d ms", SETUP_GRACE_MS);

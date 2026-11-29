@@ -1,8 +1,10 @@
 # ESP32-C3 carrier board: 4 MB embedded flash.
 # Two OTA slots of 1.8125 MB each, sized to the measured application image
 # (~1.79 MB with the gzipped console page) plus growth room, and a 256 KB
-# wear-levelled FAT for the pending-delivery spool and the message map.
-# The layout fills the flash exactly.
+# littlefs volume for the pending-delivery spool and the message map (the C3
+# mounts it through the littlefs backend, see CONFIG_SMSF_STORAGE_BACKEND).
+# The layout fills the flash except for the 56 KiB between phy_init and ota_0,
+# which is left as the bootloader's usual slack.
 # Name,   Type, SubType, Offset,   Size,     Flags
 nvs,      data, nvs,     0x9000,   0x6000,
 otadata,  data, ota,     0xf000,   0x2000,

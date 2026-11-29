@@ -4,6 +4,9 @@
 #include <stddef.h>
 
 #define FIRMWARE_HEADER_SIZE 80U
+/* Coarse ceiling for anything we will look at.  The real limit is the size of
+ * the updatable slot on the running chip (0x1E0000 on the 8 MB S3, 0x1D0000 on
+ * the 4 MB C3); firmware_upload() reads that from the partition table. */
 #define FIRMWARE_IMAGE_MAX 0x1e0000U
 #define FIRMWARE_VERSION_SIZE 32U
 

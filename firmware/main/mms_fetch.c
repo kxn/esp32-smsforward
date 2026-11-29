@@ -1,5 +1,6 @@
 #include "mms_fetch.h"
 
+#include "smsf_caps.h"
 #include "smsf_mem.h"
 
 #include <stdio.h>
@@ -15,7 +16,17 @@
 
 #define MMS_CID 5
 #define MMS_SOCKET 5
-#define MMS_READ_CHUNK 1024
+/* One read reply carries two hex characters per byte on a single line, so the
+ * chunk has to fit the line and response buffers of the running board. The C3
+ * keeps those at 1024/2048 bytes; asking for 1024 there made every reply too long
+ * and dropped it. */
+#define MMS_REPLY_PREFIX_MAX 64
+#define MMS_READ_CHUNK \
+    (((SMSF_MODEM_LINE_MAX < SMSF_MODEM_RESP_MAX ? SMSF_MODEM_LINE_MAX : SMSF_MODEM_RESP_MAX) \
+      - MMS_REPLY_PREFIX_MAX) / 2)
+/* A body buffer is grown while the response arrives; reserving 160 KiB up front
+ * can never succeed on the PSRAM-less board. */
+#define MMS_WIRE_START (16u * 1024u)
 #define MMS_CONNECT_TIMEOUT_MS 30000
 #define MMS_TOTAL_TIMEOUT_MS (10 * 60 * 1000)
 #define MMS_AT_TIMEOUT_MS 6000
@@ -623,9 +634,11 @@ esp_err_t mms_fetch(modem_t *m, const char *url, uint8_t **body, size_t *len)
         goto cleanup;
     }
 
-    const size_t wire_cap = MMS_BODY_MAX + MMS_HTTP_OVERHEAD_MAX;
-    /* A 2 MiB body does not belong in the internal heap, which also has to hold the
-     * TLS/HTTP state of the Feishu side; prefer PSRAM and keep malloc as fallback. */
+    const size_t wire_limit = MMS_BODY_MAX + MMS_HTTP_OVERHEAD_MAX;
+    size_t wire_cap = MMS_WIRE_START;
+    /* Grow with the response: the ceiling is 160 KiB, which no board wants to
+     * hold for a 3 KiB message, and the C3 cannot allocate it at all. Prefer
+     * PSRAM for every step and keep malloc as the fallback. */
     wire = (uint8_t *)smsf_big_alloc(wire_cap);
     if (!wire) { result = ESP_ERR_NO_MEM; goto cleanup; }
     int64_t total_deadline = esp_timer_get_time() + (int64_t)MMS_TOTAL_TIMEOUT_MS * 1000;
@@ -679,8 +692,26 @@ esp_err_t mms_fetch(modem_t *m, const char *url, uint8_t **body, size_t *len)
                 taskEXIT_CRITICAL(&m->rx_mux);
                 continue;
             }
-            if (actual > ask || (actual && !decode_hex_append(wire, wire_cap, &wire_len, hex, actual)))
-                goto cleanup;
+            if (actual > ask) goto cleanup;
+            if (actual) {
+                if (wire_len + actual > wire_cap) {
+                    size_t want = wire_cap;
+                    while (want < wire_len + actual) want *= 2;
+                    if (want > wire_limit) want = wire_limit;
+                    if (want < wire_len + actual) goto cleanup;
+                    uint8_t *grown = (uint8_t *)smsf_big_alloc(want);
+                    if (!grown) {
+                        ESP_LOGW(TAG, "stopping at %u bytes: no room for %u",
+                                 (unsigned)wire_len, (unsigned)want);
+                        goto cleanup;
+                    }
+                    memcpy(grown, wire, wire_len);
+                    smsf_big_free(wire);
+                    wire = grown;
+                    wire_cap = want;
+                }
+                if (!decode_hex_append(wire, wire_cap, &wire_len, hex, actual)) goto cleanup;
+            }
             taskENTER_CRITICAL(&m->rx_mux);
             state->available = unread;
             taskEXIT_CRITICAL(&m->rx_mux);
@@ -690,7 +721,7 @@ esp_err_t mms_fetch(modem_t *m, const char *url, uint8_t **body, size_t *len)
             int decode = mms_http_decode(wire, wire_len, false, &decoded_len);
             if (decode < 0) goto cleanup;
             if (decode == 1) { result_ok = true; break; }
-            if (wire_len >= wire_cap) goto cleanup;
+            if (wire_len >= wire_limit) goto cleanup;
             continue;
         }
 

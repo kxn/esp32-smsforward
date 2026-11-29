@@ -137,6 +137,10 @@ struct modem_s {
     modem_observer_cb_t observer_cb;
     void *observer_ctx;
     bool ready;
+    /* Idle level of the enable line as last applied to this module.  The probe
+     * may learn a polarity that differs from the board header, and every later
+     * reset (health, r1/r2) has to pulse the same way the probe did. */
+    int en_idle_level;
     /* Diagnostic-only: dump raw UART bytes to the console until this deadline
      * (esp_timer microseconds, 0 = off). Used while a board's pin map is still
      * being verified; parsing is skipped for the duration. */

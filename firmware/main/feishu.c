@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_log.h"
@@ -1004,6 +1005,7 @@ static void handle_event_payload(const uint8_t *payload, size_t payload_len, uin
 
 static int64_t s_poll_since;      /* unix seconds; 0 = start from now - lookback */
 static volatile bool s_poll_busy;
+static volatile bool s_poll_pending;   /* a kick arrived while a round was running */
 
 static void poll_snapshot(char *app_id, size_t app_id_len, char *app_secret, size_t secret_len,
                           char *chat_id, size_t chat_len, uint32_t *generation)
@@ -1055,15 +1057,19 @@ static void poll_task(void *arg)
     (void)arg;
     while (1) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        esp_err_t err = feishu_poll();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGI(TAG, "poll: %s", esp_err_to_name(err));
-        }
+        do {
+            s_poll_pending = false;
+            esp_err_t err = feishu_poll();
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGI(TAG, "poll: %s", esp_err_to_name(err));
+            }
+        } while (s_poll_pending);
     }
 }
 
 esp_err_t feishu_poll_kick(void)
 {
+    s_poll_pending = true;
     if (!s_poll_task) {
         if (xTaskCreate(poll_task, "fs_poll", SMSF_FEISHU_POLL_TASK_STACK, NULL, 4,
                         &s_poll_task) != pdPASS) {
@@ -1097,7 +1103,13 @@ esp_err_t feishu_poll(void)
         return ESP_ERR_NOT_FOUND;
     }
 
-    const int64_t now_s = esp_timer_get_time() / 1000000;
+    /* start_time is a wall-clock timestamp: esp_timer counts since boot, which
+     * would ask for 1970 (or, after one round, for the far future). */
+    const int64_t now_s = (int64_t)time(NULL);
+    if (now_s <= 0) {
+        s_poll_busy = false;
+        return ESP_ERR_INVALID_STATE;      /* SNTP has not set the clock yet */
+    }
     int64_t since = s_poll_since ? s_poll_since : now_s - POLL_LOOKBACK_S;
     if (since < 0) since = 0;
 
@@ -1134,7 +1146,8 @@ esp_err_t feishu_poll(void)
         cJSON *stype = sender ? cJSON_GetObjectItem(sender, "sender_type") : NULL;
         cJSON *ctime = cJSON_GetObjectItem(it, "create_time");
         if (cJSON_IsString(ctime)) {
-            const int64_t ts = strtoll(ctime->valuestring, NULL, 10);
+            /* create_time is milliseconds; s_poll_since is unix seconds. */
+            const int64_t ts = strtoll(ctime->valuestring, NULL, 10) / 1000;
             if (ts > newest) newest = ts;
         }
         /* Our own replies are messages too: never run them as commands. */
