@@ -3,25 +3,73 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_partition.h"
+#include "sdkconfig.h"
+
+#if CONFIG_SMSF_STORAGE_LITTLEFS
+#include "esp_littlefs.h"
+#else
 #include "esp_vfs_fat.h"
 #include "wear_levelling.h"
+#endif
 
 static const char *TAG = "storage";
 static bool s_ready;
-static wl_handle_t s_wl = WL_INVALID_HANDLE;
 
-static esp_err_t partition_is_erased(const esp_partition_t *p, bool *erased)
+#if !CONFIG_SMSF_STORAGE_LITTLEFS
+static wl_handle_t s_wl = WL_INVALID_HANDLE;
+#endif
+
+/* Both backends only format when the volume was never written to.  A volume that
+ * holds unrecognised data is left untouched: the four stores are rewrite-safe
+ * caches, but silently wiping them would lose the pending-delivery spool. */
+static bool partition_is_erased(const esp_partition_t *p)
 {
     uint8_t buf[4096];
-    *erased = true;
     for (size_t off = 0; off < p->size; off += sizeof(buf)) {
         size_t n = p->size - off;
         if (n > sizeof(buf)) n = sizeof(buf);
-        esp_err_t e = esp_partition_read(p, off, buf, n);
-        if (e != ESP_OK) return e;
-        for (size_t i = 0; i < n; i++) if (buf[i] != 0xFF) { *erased = false; return ESP_OK; }
+        if (esp_partition_read(p, off, buf, n) != ESP_OK) return false;
+        for (size_t i = 0; i < n; i++) if (buf[i] != 0xFF) return false;
     }
+    return true;
+}
+
+static esp_err_t mount_backend(const esp_partition_t *p, bool erased)
+{
+#if CONFIG_SMSF_STORAGE_LITTLEFS
+    const esp_vfs_littlefs_conf_t cfg = {
+        .base_path = STORAGE_MOUNT_POINT,
+        .partition_label = STORAGE_PARTITION_LABEL,
+        /* littlefs refuses to mount a volume it cannot read, so the only way to
+         * recover a truncated first write is one format of a blank volume. */
+        .format_if_mount_failed = erased,
+        .read_only = false,
+        .dont_mount = false,
+    };
+    esp_err_t e = esp_vfs_littlefs_register(&cfg);
+    if (e != ESP_OK) return e;
+    size_t total = 0, used = 0;
+    if (esp_littlefs_info(STORAGE_PARTITION_LABEL, &total, &used) != ESP_OK) {
+        esp_vfs_littlefs_unregister(STORAGE_PARTITION_LABEL);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "littlefs mounted at %s (%u of %u bytes used, initial format=%s)",
+             STORAGE_MOUNT_POINT, (unsigned)used, (unsigned)total, erased ? "yes" : "no");
     return ESP_OK;
+#else
+    const esp_vfs_fat_mount_config_t cfg = {
+        .format_if_mount_failed = erased,
+        /* The stores open one file at a time, but every slot costs a 4 KiB
+         * window, so keep the smallest number that still allows a rewrite
+         * (spool .tmp next to the old file) without failing. */
+        .max_files = 4,
+        .allocation_unit_size = 4096,
+    };
+    esp_err_t e = esp_vfs_fat_spiflash_mount_rw_wl(STORAGE_MOUNT_POINT, STORAGE_PARTITION_LABEL, &cfg, &s_wl);
+    if (e != ESP_OK) return e;
+    ESP_LOGI(TAG, "FAT mounted at %s (initial format=%s)", STORAGE_MOUNT_POINT, erased ? "yes" : "no");
+    return ESP_OK;
+#endif
 }
 
 esp_err_t storage_mount(void)
@@ -30,22 +78,30 @@ esp_err_t storage_mount(void)
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
         ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
     if (!p) return ESP_ERR_NOT_FOUND;
-    bool erased = false;
-    esp_err_t e = partition_is_erased(p, &erased);
-    if (e != ESP_OK) return e;
-    const esp_vfs_fat_mount_config_t cfg = {
-        .format_if_mount_failed = erased,
-        .max_files = 16,
-        .allocation_unit_size = 4096,
-    };
-    e = esp_vfs_fat_spiflash_mount_rw_wl(STORAGE_MOUNT_POINT, STORAGE_PARTITION_LABEL, &cfg, &s_wl);
+    bool erased = partition_is_erased(p);
+    esp_err_t e = mount_backend(p, erased);
     if (e != ESP_OK) {
-        ESP_LOGE(TAG, "FAT mount failed (%s); filesystem left untouched", esp_err_to_name(e));
+        ESP_LOGE(TAG, "filesystem mount failed (%s); stores keep their RAM copies only",
+                 esp_err_to_name(e));
         return e;
     }
     s_ready = true;
-    ESP_LOGI(TAG, "FAT mounted at /data (initial format=%s)", erased ? "yes" : "no");
     return ESP_OK;
 }
 
 bool storage_ready(void) { return s_ready; }
+
+esp_err_t storage_info(uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+#if CONFIG_SMSF_STORAGE_LITTLEFS
+    size_t total = 0, used = 0;
+    esp_err_t e = esp_littlefs_info(STORAGE_PARTITION_LABEL, &total, &used);
+    if (e != ESP_OK) return e;
+    if (total_bytes) *total_bytes = total;
+    if (free_bytes) *free_bytes = (used <= total) ? (total - used) : 0;
+    return ESP_OK;
+#else
+    return esp_vfs_fat_info(STORAGE_MOUNT_POINT, total_bytes, free_bytes);
+#endif
+}

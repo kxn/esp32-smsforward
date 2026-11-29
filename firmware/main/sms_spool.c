@@ -168,7 +168,7 @@ bool sms_spool_persist(void)
     bool room_for_both = false;
     uint64_t total_bytes = 0;
     uint64_t free_bytes = 0;
-    if (esp_vfs_fat_info(STORAGE_MOUNT_POINT, &total_bytes, &free_bytes) == ESP_OK) {
+    if (storage_info(&total_bytes, &free_bytes) == ESP_OK) {
         unsigned long long old_bytes = 0;
         if (stat(SPOOL_PATH, &old_st) == 0 && old_st.st_size > 0) {
             old_bytes = (unsigned long long)old_st.st_size;
@@ -569,7 +569,7 @@ void sms_spool_status_json(cJSON *parent)
      * failing persist can be told apart from "the disk is full". */
     uint64_t storage_total = 0;
     uint64_t storage_free = 0;
-    if (esp_vfs_fat_info(STORAGE_MOUNT_POINT, &storage_total, &storage_free) == ESP_OK) {
+    if (storage_info(&storage_total, &storage_free) == ESP_OK) {
         cJSON_AddNumberToObject(parent, "storage_free_bytes", (double)storage_free);
     }
 }

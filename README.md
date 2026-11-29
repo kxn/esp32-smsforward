@@ -275,7 +275,7 @@ python ../tools/pack_update.py build-c3
 | 转发态空闲内部堆 | 约 150 KB | 约 42 KB |
 | 配网态空闲内部堆 | — | 约 55 KB |
 
-C3 不跑飞书长连接：一条常驻 WebSocket 连同它的事件任务要占约 39 KB 内部 RAM，比两个模组（15 KB）加短信服务（7 KB）还多，而每条收到的短信要发出去，本身又需要一次约 30 KB 的 TLS 握手峰值——两者放不进 4 MB、无 PSRAM 的芯片。所以 C3 改由 `feishu_poll_task` 每 15 秒向机器人私聊取一次新消息，把拿到的消息还原成与长连接完全相同的事件交给同一套命令处理代码：命令、引用回复、绑定账号的行为都与 S3 板一致，代价是命令最多延迟一个轮询周期（`SMSF_FEISHU_POLL_SECONDS`，默认 15 秒）。飞书后台因此**不需要**给 C3 板配置"长连接接收事件"，改为开通读取消息的权限（见第 3 节）。
+C3 默认不跑飞书长连接：一条常驻 WebSocket 连同它的事件任务要占约 39 KB 内部 RAM，而配网阶段还要和蓝牙栈争同一份内存，所以默认由 `feishu_poll_task` 每 15 秒向机器人私聊取一次新消息，把拿到的消息还原成与长连接完全相同的事件交给同一套命令处理代码：命令、引用回复、绑定账号的行为都与 S3 板一致，代价是命令最多延迟一个轮询周期（`SMSF_FEISHU_POLL_SECONDS`，默认 15 秒）。飞书后台因此**不需要**给 C3 板配置"长连接接收事件"，改为开通读取消息的权限（见第 3 节）。把存储分区从 FAT 换成 littlefs 之后，C3 转发态空闲约 104 KB，长连接已经放得下；想要即时命令可以打开 `CONFIG_SMSF_FEISHU_WS`，但那样每条短信转发只剩约 60 KB 余量，换芯片或改缓冲后要重新实测 `heap min`。
 
 C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DRAM）、只装常用根证书、网页预压缩成 gzip、任务栈按实测高水位收紧。修改这些数值后请重新实测 `info` 里的可用内存。
 
@@ -285,18 +285,21 @@ C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DR
 
 | 部分 | 占用 | 说明 |
 | --- | --- | --- |
-| 启动后可用内部堆 | 142.5 KB | `heap_init` 完成、业务尚未初始化时 |
-| 两个 ML307A 模组驱动 | 23.0 KB | 每个约 11.5 KB：UART 环形缓冲（接收 1536 / 发送 512）、rx 任务 3 KB 栈、事件队列与 AT 缓冲 |
-| USB 控制台 | 11.2 KB | 8 KB 任务栈 + 2×1 KB USB‑Serial/JTAG 缓冲 |
-| Wi‑Fi + lwIP + netif | 36.2 KB | 驱动静态接收缓冲 4 条、管理缓冲 6、动态缓冲 8，lwIP 任务 2.5 KB 栈，socket 与 TCP 窗口 |
-| 业务任务栈合计 | 约 56 KB | modem_sms 6 KB、ring 6 KB、spool 6 KB、slot_status 4 KB、net 4 KB、health 3.5 KB、net_health 3.5 KB、concat 3 KB、sms_retry 3 KB、boot_ok 2 KB、两个模组 rx 各 3 KB |
-| 队列、信号量、索引、断网缓存 | 其余 | 断网缓存只在真有积压时分配，空闲时不占 |
-| 飞书收信任务（轮询） | 8 KB | C3 不跑长连接，靠这个任务每 15 秒取一次机器人私聊 |
-| **转发态空闲** | **约 42 KB** | 蓝牙不启动；TLS 握手时再临时占 8–16 KB |
+| `app_main` 入口可用内部堆 | 227.9 KB | 链接后静态占用 145 KB，其余是堆（含 RTC 段 8 KB，不能给 DMA） |
+| 挂载 `/data`（littlefs） | 1.7 KB | FAT 同样一份数据要 76.8 KB：16 个文件槽各 4 KB + 固定开销 |
+| 两个 ML307A 模组驱动 | 18.0 KB | 每个约 9 KB：UART 环形缓冲（接收 1536 / 发送 512）、rx 任务 3 KB 栈、事件队列与 AT 缓冲 |
+| USB 控制台 | 11.8 KB | 6 KB 任务栈 + 2×1 KB USB‑Serial/JTAG 缓冲，仅在 USB 主机接入时装 |
+| Wi‑Fi + lwIP + netif | 34.2 KB | 驱动静态接收缓冲 4 条、管理缓冲 6、动态缓冲 8，lwIP 任务 2.5 KB 栈，socket 与 TCP 窗口 |
+| 业务任务栈合计 | 约 47 KB | modem_sms 8 KB、ring 3 KB、spool 2.5 KB、slot_status 4 KB、net 6 KB、health 3.5 KB、net_health 3.5 KB、concat 2 KB、sms_retry 2 KB、boot_ok 2 KB、两个模组 rx 各 3 KB |
+| 队列、信号量、索引、断网缓存 | 约 14 KB | 断网缓存只在真有积压时分配，空闲时不占 |
+| 飞书收信任务（轮询） | 8 KB | C3 默认不跑长连接，靠这个任务每 15 秒取一次机器人私聊 |
+| **转发态空闲** | **约 104 KB** | 蓝牙不启动；TLS 握手峰值 8–16 KB 从中临时占用 |
 | TLS 握手峰值 | 8–16 KB | 接收 8 KB + 发送 4 KB + 证书链解析；握手结束后由 `MBEDTLS_DYNAMIC_BUFFER` 释放，所以是峰值不是常驻 |
 
 TLS 接收缓冲这里特意没有抠到 4 KB：TLS 一条记录必须整块放进接收缓冲，而证书链正好是一条记录。实测 `open.feishu.cn` 的 Certificate 消息是 3 710 字节、装在一个 3 727 字节的记录里，4 KB 只剩 369 字节余量，证书链一换就会握手失败（表现为 TLS 报错后无限重试）。8 KB 留了一整条链的余量，发送侧仍是 4 KB，因为本固件只上传小 JSON。
 
-内存是否真的紧张，看 `info` 里的 `heap min`（自开机以来的最低可用内部堆）：正常运行时它应明显高于 8 KB，握手窗口里短暂下探是正常的；如果它长期低于 4 KB 或者出现分配失败日志，就把 `SMSF_SPOOL_CAPACITY` 等缓存调小，或者换成 S3 板（PSRAM 上可以放 256 条缓存）。反过来，想要更多断网缓存也可以直接改 [main/Kconfig](firmware/main/Kconfig) 里的数值重新编译，代价是 TLS 握手余量。
+内存是否真的紧张，看 `info` 里的 `heap min`（自开机以来的最低可用内部堆）：正常运行时它应明显高于 20 KB，握手窗口里短暂下探是正常的；如果它长期低于 8 KB 或者出现分配失败日志，就把 `SMSF_SPOOL_CAPACITY` 等缓存调小，或者换成 S3 板（PSRAM 上可以放 256 条缓存）。反过来，想要更多断网缓存也可以直接改 [main/Kconfig](firmware/main/Kconfig) 里的数值重新编译，代价是 TLS 握手余量。
+
+`/data` 的存储后端由 `CONFIG_SMSF_STORAGE_*` 选择：S3 板沿用 FAT（现场设备不用迁移分区），C3 板用 littlefs。两者都通过普通 POSIX 文件接口驱动（`fopen`/`fread`/`fwrite`/`rename`/`unlink`），四个存储文件（`map.dat`、`map_identity.dat`、`sms_seen.dat`、`spool.dat`）加起来不到 16 KB。选 littlefs 的原因是 FAT 的文件槽代价：ESP‑IDF 的 VFS 在挂载时为每个槽分配一个 4 KB 窗口，16 槽就是 66 KB 内部 RAM，而本固件同时最多只打开一个文件。从 FAT 迁移到 littlefs 需要重新格式化 `/data`（缓存与映射表会重建）。
 
 项目根目录下可运行 `python tools/test_host.py`（需要 GCC）和 `python tools/test_soak.py`。浏览器测试可用 `python -m pip install playwright`、`python -m playwright install chromium` 后运行 `python tools/test_web.py`。推送到 `main` 时 [.github/workflows/ci.yml](.github/workflows/ci.yml) 会自动跑这两套测试，改动了交付/恢复逻辑请先本地跑通。

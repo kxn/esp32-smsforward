@@ -1,5 +1,29 @@
 menu "SMS Forward"
 
+    choice SMSF_STORAGE_BACKEND
+        prompt "Filesystem mounted at /data"
+        default SMSF_STORAGE_FAT if IDF_TARGET_ESP32S3
+        default SMSF_STORAGE_LITTLEFS
+        help
+            The four persisted stores (message map, SIM identity sidecar, the
+            seen-hash ring and the offline spool) add up to under 16 KiB, so the
+            filesystem only has to provide small files, a rename and an unlink.
+
+            FAT's per-file cache costs one 4 KiB window per open slot, and the
+            ESP-IDF VFS allocates all of them at mount time: 16 slots are 66 KiB
+            of internal RAM. littlefs keeps a much smaller cache and is
+            power-fail safe by design, so the PSRAM-less board mounts littlefs.
+            The PSRAM board keeps FAT so devices already in the field do not
+            have to migrate their /data volume.
+
+    config SMSF_STORAGE_FAT
+        bool "FAT with wear levelling"
+
+    config SMSF_STORAGE_LITTLEFS
+        bool "littlefs"
+
+    endchoice
+
     config SMSF_SPOOL_CAPACITY
         int "Offline spool capacity (messages)"
         range 2 4096
@@ -74,7 +98,7 @@ menu "SMS Forward"
         int "Modem worker task stack (bytes)"
         range 4096 65536
         default 24576 if IDF_TARGET_ESP32S3
-        default 5120 if IDF_TARGET_ESP32C3
+        default 8192 if IDF_TARGET_ESP32C3
         default 16384
         help
             Stack of the task that owns both modems' AT command flow. The

@@ -27,7 +27,7 @@ idf_component_register(
         esp_http_server esp_http_client espressif__esp_websocket_client
         esp_wifi esp_event esp_netif esp_timer esp_partition spi_flash esp_pm esp_hw_support
         esp_driver_gpio esp_driver_uart esp_driver_usb_serial_jtag
-        bt nvs_flash fatfs wear_levelling json mbedtls app_update bootloader_support esp_app_format lwip esp_driver_tsens)
+        bt nvs_flash fatfs wear_levelling joltwallet__littlefs json mbedtls app_update bootloader_support esp_app_format lwip esp_driver_tsens)
 
 target_add_binary_data(${COMPONENT_LIB} "${WEB_PAGE_GZ}" BINARY RENAME_TO "index_html_gz")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u smsf_board_descriptor")

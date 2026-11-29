@@ -130,7 +130,7 @@
 /* Both workers were sized for the PSRAM board. Measured high-water use on the
  * C3 is 928 B (ring) and 1 608 B (spool), so 3 KiB still leaves more than a
  * kilobyte of slack and keeps 6 KiB for the TLS handshake instead. */
-#define SMSF_SMS_RING_TASK_STACK 2048
+#define SMSF_SMS_RING_TASK_STACK 3072
 #define SMSF_SPOOL_TASK_STACK 2560
 /* The two SMS timer tasks only reformat a PDU and retry a send. */
 #define SMSF_SMS_TIMER_TASK_STACK 2048
