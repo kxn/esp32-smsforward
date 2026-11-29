@@ -16,14 +16,6 @@
 #include "sdkconfig.h"
 #endif
 
-/* Which budget to compile in. Host test builds model the PSRAM board: only the
- * ESP-IDF build of the small board has to live on internal RAM alone. */
-#if defined(CONFIG_SPIRAM) || !defined(ESP_PLATFORM)
-#define SMSF_ROOMY_RAM 1
-#else
-#define SMSF_ROOMY_RAM 0
-#endif
-
 #ifndef SMSF_SPOOL_CAPACITY
 #if defined(CONFIG_SMSF_SPOOL_CAPACITY)
 #define SMSF_SPOOL_CAPACITY CONFIG_SMSF_SPOOL_CAPACITY
@@ -77,20 +69,59 @@
 /* How long the module's enable/reset line is held away from its running level
  * when the firmware power-cycles it. A short pulse only resets a healthy module;
  * a wedged SIM interface needs the supply drained for over a second before the
- * card is probed again (see the console "powercycle" command). */
-#if SMSF_ROOMY_RAM
-#define SMSF_MODEM_EN_HOLD_MS 120
-#else
-#define SMSF_MODEM_EN_HOLD_MS 1500
-#endif
+ * card is probed again (see the console "powercycle" command). Both boards use
+ * the long hold: they carry the same carrier board and the same ML307A modules,
+ * so the S3 hits the same wedged SIM interface, and 1.4 s once per power cycle
+ * is cheaper than a modem that never comes back. */
 
-/* AT/console buffer budgets. A board with PSRAM can afford generous UART and
- * response buffers; a board without it keeps the same behaviour in a quarter of
- * the RAM. The response buffer only ever holds AT replies plus URCs, so the
- * smaller size is still far above the longest single reply (a concatenated SMS
- * is read one part at a time, and MMS payloads are read with AT+MIPRD into the
- * fetch task's own buffer). */
-#if SMSF_ROOMY_RAM
+/* Buffer and task-stack budgets. They come from Kconfig so the two boards are
+ * visible in one place instead of hiding in #if blocks: the PSRAM board takes
+ * the large defaults, the board with only internal RAM takes the small ones,
+ * and `idf.py menuconfig` shows both. Host test builds have no sdkconfig and
+ * fall back to the PSRAM board's numbers.
+ *
+ * Sizing notes worth keeping in mind when tuning these:
+ *   - The AT response buffer only ever holds AT replies plus URCs, so a small
+ *     one is still far above the longest single reply (a concatenated SMS is
+ *     read one part at a time, and MMS payloads are read with AT+MIPRD into the
+ *     fetch task's own buffer).
+ *   - Every task that posts to Feishu needs room for a full TLS handshake on
+ *     its own stack: the modem worker, the console (fsend), the spool (replay),
+ *     the websocket event handler and the httpd task all qualify.
+ *   - The ring worker measured 928 B and the spool worker 1 608 B before the
+ *     replay path was added; the spool number is what forced its stack up.
+ */
+#ifdef ESP_PLATFORM
+#define SMSF_MODEM_RESP_MAX CONFIG_SMSF_MODEM_RESP_MAX
+#define SMSF_MODEM_LINE_MAX CONFIG_SMSF_MODEM_LINE_MAX
+#define SMSF_MODEM_UART_RX CONFIG_SMSF_MODEM_UART_RX
+#define SMSF_MODEM_UART_TX CONFIG_SMSF_MODEM_UART_TX
+#define SMSF_MODEM_RX_TASK_STACK CONFIG_SMSF_MODEM_RX_TASK_STACK
+#define SMSF_CONSOLE_TASK_STACK CONFIG_SMSF_CONSOLE_TASK_STACK
+#define SMSF_CONSOLE_RX_BUF CONFIG_SMSF_CONSOLE_RX_BUF
+#define SMSF_CONSOLE_TX_BUF CONFIG_SMSF_CONSOLE_TX_BUF
+#define SMSF_NET_TASK_STACK CONFIG_SMSF_NET_TASK_STACK
+#define SMSF_HEALTH_TASK_STACK CONFIG_SMSF_HEALTH_TASK_STACK
+#define SMSF_NET_SUPERVISOR_STACK CONFIG_SMSF_NET_SUPERVISOR_STACK
+#define SMSF_SMS_ASSEMBLY_MAX_BYTES CONFIG_SMSF_SMS_ASSEMBLY_MAX_BYTES
+#define SMSF_LAN_RPC_RESPONSE_MAX CONFIG_SMSF_LAN_RPC_RESPONSE_MAX
+#define SMSF_FEISHU_WS_TASK_STACK CONFIG_SMSF_FEISHU_WS_TASK_STACK
+#define SMSF_FEISHU_WS_BUFFER CONFIG_SMSF_FEISHU_WS_BUFFER
+#define SMSF_FEISHU_EVENT_TASK_STACK CONFIG_SMSF_FEISHU_EVENT_TASK_STACK
+#define SMSF_LAN_HTTPD_STACK CONFIG_SMSF_LAN_HTTPD_STACK
+#define SMSF_SMS_RING_TASK_STACK CONFIG_SMSF_SMS_RING_TASK_STACK
+#define SMSF_SPOOL_TASK_STACK CONFIG_SMSF_SPOOL_TASK_STACK
+#define SMSF_SMS_TIMER_TASK_STACK CONFIG_SMSF_SMS_TIMER_TASK_STACK
+#define SMSF_BLE_CMD_TASK_STACK CONFIG_SMSF_BLE_CMD_TASK_STACK
+#define SMSF_LAN_MIN_FREE_HEAP CONFIG_SMSF_LAN_MIN_FREE_HEAP
+#define SMSF_LAZY_CONSOLE CONFIG_SMSF_LAZY_CONSOLE
+#define SMSF_HANDOVER_MIN_FREE CONFIG_SMSF_HANDOVER_MIN_FREE
+#define SMSF_HANDOVER_MIN_BLOCK CONFIG_SMSF_HANDOVER_MIN_BLOCK
+#define SMSF_BLE_MIN_FREE_HEAP CONFIG_SMSF_BLE_MIN_FREE_HEAP
+#define SMSF_BLE_MIN_BLOCK CONFIG_SMSF_BLE_MIN_BLOCK
+#define SMSF_MODEM_EN_HOLD_MS CONFIG_SMSF_MODEM_EN_HOLD_MS
+#else
+/* Host test builds: model the PSRAM board. */
 #define SMSF_MODEM_RESP_MAX 8192
 #define SMSF_MODEM_LINE_MAX 2304
 #define SMSF_MODEM_UART_RX 4096
@@ -104,8 +135,6 @@
 #define SMSF_NET_SUPERVISOR_STACK 5120
 #define SMSF_SMS_ASSEMBLY_MAX_BYTES 8192
 #define SMSF_LAN_RPC_RESPONSE_MAX 8192
-/* The Feishu client runs the TLS handshake and the event callback on these
- * stacks; both were sized from the S3 numbers. */
 #define SMSF_FEISHU_WS_TASK_STACK 8192
 #define SMSF_FEISHU_WS_BUFFER 8192
 #define SMSF_FEISHU_EVENT_TASK_STACK 16384
@@ -113,62 +142,14 @@
 #define SMSF_SMS_RING_TASK_STACK 12288
 #define SMSF_SPOOL_TASK_STACK 12288
 #define SMSF_SMS_TIMER_TASK_STACK 3072
+#define SMSF_BLE_CMD_TASK_STACK 6144
 #define SMSF_LAN_MIN_FREE_HEAP 0
 #define SMSF_LAZY_CONSOLE 0
-#else
-#define SMSF_MODEM_RESP_MAX 2048
-#define SMSF_MODEM_LINE_MAX 1024
-#define SMSF_MODEM_UART_RX 1536
-#define SMSF_MODEM_UART_TX 512
-#define SMSF_MODEM_RX_TASK_STACK 3072
-/* The console task can post to Feishu too (the fsend command), so it needs the
- * same TLS headroom as the other posting paths. */
-#define SMSF_CONSOLE_TASK_STACK 8192
-#define SMSF_CONSOLE_RX_BUF 1024
-#define SMSF_CONSOLE_TX_BUF 1024
-/* net_task fetches the websocket endpoint over HTTPS, so a whole TLS handshake
- * (ECDSA verify + SHA-512) runs on this stack; 4 KiB overflowed it on hardware. */
-#define SMSF_NET_TASK_STACK 6144
-#define SMSF_HEALTH_TASK_STACK 3584
-#define SMSF_NET_SUPERVISOR_STACK 3584
-/* The longest real notification that needs joining is well under 4 KiB even as
- * UTF-8; a shorter assembly window is a clean truncation, not a lost message. */
-#define SMSF_SMS_ASSEMBLY_MAX_BYTES 4608
-#define SMSF_LAN_RPC_RESPONSE_MAX 5120
-/* Feishu events are one JSON object each; 8 KiB of websocket receive buffer
- * still holds two full-size frames of a chat message batch. */
-#define SMSF_FEISHU_WS_TASK_STACK 6144
-#define SMSF_FEISHU_WS_BUFFER 4096
-/* The websocket event handler answers commands itself, so it runs a full TLS
- * handshake on its own stack. A 4 KiB stack overflowed the moment a real
- * command arrived, which is why this one matches the net task above. */
-#define SMSF_FEISHU_EVENT_TASK_STACK 8192
-/* The LAN page does its JSON building and logging on the httpd task; a page
- * load with two RPC calls overflowed a 4 KiB stack on the C3. */
-#define SMSF_LAN_HTTPD_STACK 8192
-/* Both workers were sized for the PSRAM board. Measured high-water use on the
- * C3 is 928 B (ring) and 1 608 B (spool), so 3 KiB still leaves more than a
- * kilobyte of slack and keeps 6 KiB for the TLS handshake instead. */
-#define SMSF_SMS_RING_TASK_STACK 3072
-/* The spool task is the one that replays parked messages, and replaying means
- * posting over HTTPS, so this stack has to carry a TLS handshake. 2.5 KiB only
- * covered the park path and crashed on the first replay after a phone call. */
-#define SMSF_SPOOL_TASK_STACK 8192
-/* The two SMS timer tasks only reformat a PDU and retry a send. */
-#define SMSF_SMS_TIMER_TASK_STACK 2048
-/* The management server (task stack + sockets + request buffers) is started only
- * with this much internal heap in hand; it keeps a TLS session to the upstream
- * from starving when the two overlap on a PSRAM-less board. */
-#define SMSF_LAN_MIN_FREE_HEAP (12 * 1024)
-/* Attach the USB console only when a host shows up: 8 KiB of stack plus two
- * 1 KiB USB buffers are worth more to TLS on a board without PSRAM. */
-#define SMSF_LAZY_CONSOLE 1
-/* Handing over from provisioning to forwarding in place: after the BLE stack is
- * torn down the heap must come back to roughly its boot value, otherwise the
- * supervisor reboots instead. Measured recovery on hardware is about 100 KiB
- * free, so 80 KiB is a floor rather than a target. */
-#define SMSF_HANDOVER_MIN_FREE (80 * 1024)
-#define SMSF_HANDOVER_MIN_BLOCK (20 * 1024)
+#define SMSF_HANDOVER_MIN_FREE 0
+#define SMSF_HANDOVER_MIN_BLOCK 0
+#define SMSF_BLE_MIN_FREE_HEAP 0
+#define SMSF_BLE_MIN_BLOCK 0
+#define SMSF_MODEM_EN_HOLD_MS 1500
 #endif
 
 /* Both boards carry the same two slots. The poller parses AT replies and builds
@@ -210,14 +191,10 @@
 /* The ESP32-C3 BLE controller allocates one large DMA-capable block while
  * initialising and aborts the firmware from its own error path when a later
  * allocation fails, so the host is only started when the whole budget is
- * really available. Boards with PSRAM never come close to the limit. */
-#if SMSF_ROOMY_RAM
-#define SMSF_BLE_MIN_FREE_HEAP 0
-#define SMSF_BLE_MIN_BLOCK 0
-#else
-#define SMSF_BLE_MIN_FREE_HEAP (60 * 1024)
-#define SMSF_BLE_MIN_BLOCK (32 * 1024)
-#endif
+ * really available (SMSF_BLE_MIN_* above, from Kconfig). The PSRAM board keeps a
+ * low tripwire instead of zero: it never comes close to the limit in practice,
+ * but the check turns a hypothetical low-memory boot into a deferred start
+ * rather than a panic in the closed-source controller. */
 
 /* Diagnostic counters are only read through telemetry; they are cheap. */
 #ifndef SMSF_MODEM_TASK_STACK
@@ -255,11 +232,4 @@
 #endif
 #endif
 
-/* 4 KiB is plenty for the JSON-over-GATT shim, 6 KiB is the long-standing value
- * on the PSRAM board. */
-#if SMSF_ROOMY_RAM
-#define SMSF_BLE_CMD_TASK_STACK 6144
-#else
-#define SMSF_BLE_CMD_TASK_STACK 4096
-#endif
 

@@ -151,4 +151,241 @@ config SMSF_DEFER_WORKERS
             BLE stack down and starts the forwarding workers in the same boot.
             Disable it on boards with PSRAM, where everything runs at once.
 
+    menu "RAM budgets"
+
+        comment "Per-target defaults: the PSRAM board takes the large value, the internal-RAM board the small one."
+
+        config SMSF_MODEM_RESP_MAX
+            int "AT response buffer (bytes)"
+            range 512 16384
+            default 8192 if IDF_TARGET_ESP32S3
+            default 2048
+            help
+                Buffer that collects one AT command's reply plus any URCs. The
+                largest single reply is a PDU read of one SMS part, so the small
+                value is far above what the parsers need; MMS payloads are read
+                with AT+MIPRD into the fetch task's own buffer instead.
+
+        config SMSF_MODEM_LINE_MAX
+            int "Longest AT reply line (bytes)"
+            range 256 16384
+            default 2304 if IDF_TARGET_ESP32S3
+            default 1024
+
+        config SMSF_MODEM_UART_RX
+            int "Modem UART receive ring (bytes)"
+            range 512 16384
+            default 4096 if IDF_TARGET_ESP32S3
+            default 1536
+
+        config SMSF_MODEM_UART_TX
+            int "Modem UART transmit ring (bytes)"
+            range 256 8192
+            default 2048 if IDF_TARGET_ESP32S3
+            default 512
+
+        config SMSF_MODEM_RX_TASK_STACK
+            int "Modem UART receive task stack (bytes)"
+            range 2048 8192
+            default 4096 if IDF_TARGET_ESP32S3
+            default 3072
+
+        config SMSF_CONSOLE_TASK_STACK
+            int "USB console task stack (bytes)"
+            range 4096 32768
+            default 16384 if IDF_TARGET_ESP32S3
+            default 8192
+            help
+                The console can post to Feishu (the fsend command), so it has to
+                carry a whole TLS handshake on its own stack.
+
+        config SMSF_CONSOLE_RX_BUF
+            int "USB console receive buffer (bytes)"
+            range 512 8192
+            default 2048 if IDF_TARGET_ESP32S3
+            default 1024
+
+        config SMSF_CONSOLE_TX_BUF
+            int "USB console transmit buffer (bytes)"
+            range 512 8192
+            default 2048 if IDF_TARGET_ESP32S3
+            default 1024
+
+        config SMSF_NET_TASK_STACK
+            int "Network supervisor task stack (bytes)"
+            range 4096 16384
+            default 6144
+            help
+                This task fetches the websocket endpoint over HTTPS, so a whole
+                TLS handshake (ECDSA verify plus SHA-512) runs on it; 4 KiB
+                overflowed it on hardware.
+
+        config SMSF_HEALTH_TASK_STACK
+            int "Modem health task stack (bytes)"
+            range 2048 8192
+            default 4096 if IDF_TARGET_ESP32S3
+            default 3584
+
+        config SMSF_NET_SUPERVISOR_STACK
+            int "Wi-Fi supervisor task stack (bytes)"
+            range 2048 8192
+            default 5120 if IDF_TARGET_ESP32S3
+            default 3584
+
+        config SMSF_LAN_HTTPD_STACK
+            int "Management page (httpd) task stack (bytes)"
+            range 4096 16384
+            default 8192
+            help
+                The page builds its JSON and logs on the httpd task, and a page
+                load with two RPC calls overflowed a 4 KiB stack.
+
+        config SMSF_SMS_RING_TASK_STACK
+            int "SMS receive worker stack (bytes)"
+            range 2048 16384
+            default 12288 if IDF_TARGET_ESP32S3
+            default 3072
+            help
+                Measured high-water use is 928 bytes; the C3 value keeps more
+                than a kilobyte of slack and leaves the rest of the internal RAM
+                to the TLS handshake.
+
+        config SMSF_SPOOL_TASK_STACK
+            int "Offline spool replay task stack (bytes)"
+            range 3072 16384
+            default 12288 if IDF_TARGET_ESP32S3
+            default 8192
+            help
+                Replaying a parked event means posting it over HTTPS, so this
+                stack has to carry a TLS handshake; a 2.5 KiB stack only covered
+                the park path and crashed on the first replay after a call.
+
+        config SMSF_SMS_TIMER_TASK_STACK
+            int "SMS timer/retry task stack (bytes)"
+            range 1536 8192
+            default 3072 if IDF_TARGET_ESP32S3
+            default 2048
+
+        config SMSF_BLE_CMD_TASK_STACK
+            int "BLE provisioning command task stack (bytes)"
+            range 2048 8192
+            default 6144 if IDF_TARGET_ESP32S3
+            default 4096
+
+        config SMSF_SMS_ASSEMBLY_MAX_BYTES
+            int "Longest SMS text assembled in RAM (bytes)"
+            range 1024 16384
+            default 8192 if IDF_TARGET_ESP32S3
+            default 4608
+            help
+                Window for joining a concatenated SMS. The longest real
+                notification is well under 4 KiB even as UTF-8, and a shorter
+                window truncates cleanly instead of losing the message.
+
+        config SMSF_LAN_RPC_RESPONSE_MAX
+            int "Largest management RPC response (bytes)"
+            range 1024 32768
+            default 8192 if IDF_TARGET_ESP32S3
+            default 5120
+
+        config SMSF_FEISHU_WS_TASK_STACK
+            int "Feishu websocket task stack (bytes)"
+            range 4096 16384
+            default 8192 if IDF_TARGET_ESP32S3
+            default 6144
+
+        config SMSF_FEISHU_WS_BUFFER
+            int "Feishu websocket receive buffer (bytes)"
+            range 1024 16384
+            default 8192 if IDF_TARGET_ESP32S3
+            default 4096
+            help
+                Events are one JSON object each, so 4 KiB still holds two
+                full-size frames of a chat message batch.
+
+        config SMSF_FEISHU_EVENT_TASK_STACK
+            int "Feishu event handler stack (bytes)"
+            range 4096 32768
+            default 16384 if IDF_TARGET_ESP32S3
+            default 8192
+            help
+                The handler answers commands itself, which means a full TLS
+                handshake on its own stack; 4 KiB overflowed the moment a real
+                command arrived.
+
+        config SMSF_LAN_MIN_FREE_HEAP
+            int "Internal heap needed before the management page starts (bytes)"
+            range 0 262144
+            default 0 if IDF_TARGET_ESP32S3
+            default 12288
+            help
+                The management server (task stack, sockets, request buffers) is
+                only started with this much internal heap in hand, so it cannot
+                starve a TLS session to the upstream on a board without PSRAM.
+                The supervisor retries with exponential backoff.
+
+        config SMSF_LAZY_CONSOLE
+            int "Attach the USB console only when a host shows up"
+            range 0 1
+            default 0 if IDF_TARGET_ESP32S3
+            default 1
+            help
+                Delays installing the USB-Serial/JTAG driver and its task until
+                a host actually connects: 8 KiB of stack plus two USB buffers
+                are worth more to TLS on a board without PSRAM. Provisioning by
+                USB still works, the console simply appears a moment later.
+
+        config SMSF_BLE_MIN_FREE_HEAP
+            int "Internal heap needed before Bluetooth starts (bytes)"
+            range 0 262144
+            default 16384 if IDF_TARGET_ESP32S3
+            default 61440
+            help
+                The BLE controller allocates one large DMA-capable block while
+                initialising and aborts the firmware from inside its own error
+                path when a later allocation fails, which the application cannot
+                catch. The host is therefore only started when this much internal
+                heap (and the next value as the largest contiguous block) is
+                really available. The PSRAM board never comes close to the limit;
+                the check is a tripwire that defers provisioning instead of
+                panicking.
+
+        config SMSF_BLE_MIN_BLOCK
+            int "Largest contiguous block needed before Bluetooth starts (bytes)"
+            range 0 262144
+            default 8192 if IDF_TARGET_ESP32S3
+            default 32768
+
+        config SMSF_HANDOVER_MIN_FREE
+            int "Internal heap expected back after the BLE teardown (bytes)"
+            range 0 262144
+            default 0 if IDF_TARGET_ESP32S3
+            default 81920
+            help
+                Only used when the forwarding workers start in place of the
+                provisioning stack. After the BLE teardown the heap has to come
+                back to roughly its boot value, otherwise the supervisor reboots
+                instead; measured recovery on hardware is about 100 KiB free, so
+                80 KiB is a floor rather than a target.
+
+        config SMSF_HANDOVER_MIN_BLOCK
+            int "Largest contiguous block expected after the BLE teardown (bytes)"
+            range 0 262144
+            default 0 if IDF_TARGET_ESP32S3
+            default 20480
+
+        config SMSF_MODEM_EN_HOLD_MS
+            int "Milliseconds the modem enable line is held off to reset it"
+            range 100 20000
+            default 1500
+            help
+                A short pulse only resets a healthy module; a wedged SIM
+                interface needs the supply drained for over a second before the
+                card can be probed again. Both boards carry the same carrier
+                board and modules, so both use the long hold - 1.4 seconds once
+                per power cycle is cheaper than a modem that never comes back.
+                The console "powercycle" command uses the same value.
+
+    endmenu
+
 endmenu

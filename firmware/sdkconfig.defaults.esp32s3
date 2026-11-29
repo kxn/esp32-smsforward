@@ -16,3 +16,27 @@ CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# --- Settings shared with the ESP32-C3 board -------------------------------
+# These cost nothing on this board and remove whole classes of failure, so both
+# targets carry them; see main/Kconfig for the budgets that do differ.
+
+# Hand the TLS handshake buffers back as soon as the handshake ends instead of
+# keeping them for the life of the session: the S3 keeps a websocket open all
+# day and fetches message payloads with short-lived HTTPS requests, so this
+# frees ~20 KiB of PSRAM-served buffers between calls.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+
+# Nothing in this firmware speaks IPv6 and the provisioning radio is Bluetooth.
+CONFIG_LWIP_IPV6=n
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+
+# NimBLE only ever carries the provisioning shim (one BLE link, a handful of
+# small GATT writes), so the default controller buffers are oversized here too.
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=6
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=12
+CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=8

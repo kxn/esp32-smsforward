@@ -200,7 +200,7 @@ factoryreset              下次启动擦除配置，回到蓝牙配网
 
 `fpoll` 手动跑一次飞书收信轮询（仅 `CONFIG_SMSF_FEISHU_WS=n` 的构建有这条路径；返回 `ESP_OK` 表示这一轮取到了消息，`ESP_ERR_NOT_FOUND` 表示还没有可读的私聊会话）。`peer` 不带参数时打印已绑定的 open_id 与 chat_id，`info` 也会显示 chat id。
 
-`powercycle` 是模组卡住的常用解法：`+CME ERROR: 13`、`AT+CPMS` 反复失败这类"模组能应答但 SIM 接口没起来"的状态，靠软件复位恢复不了，必须让模组真正断电再上电。固件在无 PSRAM 的 C3 板上每次探测都会把使能线按住 1.5 秒，S3 板上是 120 毫秒。
+`powercycle` 是模组卡住的常用解法：`+CME ERROR: 13`、`AT+CPMS` 反复失败这类"模组能应答但 SIM 接口没起来"的状态，靠软件复位恢复不了，必须让模组真正断电再上电。两个目标现在都把使能线按住 1.5 秒（`CONFIG_SMSF_MODEM_EN_HOLD_MS`）：两块板是同一张载板、同一型模组，S3 也会遇到同一个卡死的 SIM 接口，而每次上电多 1.4 秒比模组救不回来划算。
 
 ### 恢复出厂设置
 
@@ -260,9 +260,19 @@ python ../tools/pack_update.py build-c3
 
 切换硬件时请核对模组型号、UART 与复位引脚、Flash 分区及 PSRAM 容量。引脚表在 [boards/dual_ml307a_s3.h](firmware/main/boards/dual_ml307a_s3.h) 和 [boards/dual_ml307a_c3.h](firmware/main/boards/dual_ml307a_c3.h)，板型标识在 [board_identity.h](firmware/main/board_identity.h)，Flash 与内存参数在 [sdkconfig.defaults.esp32s3](firmware/sdkconfig.defaults.esp32s3) 和 [sdkconfig.defaults.esp32c3](firmware/sdkconfig.defaults.esp32c3)，分区表在 [partitions.csv](firmware/partitions.csv) 和 [partitions_4mb.csv](firmware/partitions_4mb.csv)。
 
+### 两个目标共用的"无损失"设置
+
+下面这些在 C3 上是抠内存抠出来的，但在 S3 上同样不花任何可见代价，所以两个 target 都打开（见 [sdkconfig.defaults.esp32s3](firmware/sdkconfig.defaults.esp32s3) 末尾）：
+
+- mbedTLS 的动态握手缓冲（`MBEDTLS_DYNAMIC_BUFFER` 以及握手后释放配置数据与 CA），握手结束立刻还给堆：S3 上常年挂着长连接、按需发 HTTPS，省下的约 20 KB 是常驻的；
+- `LWIP_IPV6=n`（本工程全程 IPv4）、`ESP_WIFI_SOFTAP_SUPPORT=n`（配网走蓝牙，不公开热点）；
+- NimBLE 控制器与主机的缓冲按"只有一条配网链路"给（`BT_NIMBLE_*` 五项），配网态省约 14 KB 堆；
+- 蓝牙启动前先检查内部堆（`SMSF_BLE_MIN_FREE_HEAP`/`SMSF_BLE_MIN_BLOCK`）：C3 上这是必须的，因为控制器在分配失败时会从自己的错误路径直接 abort；S3 上给的是很低的门限，只作为"万一内存紧张就把蓝牙推迟"的保险，而不是常态；
+- 模组使能线按住 1.5 秒（见上一段的 `powercycle` 说明）。
+
 ### 两个目标的差异
 
-能共用的代码全部共用，差异用 Kconfig（[main/Kconfig](firmware/main/Kconfig)）收口：内存受限时自动选小缓冲、小缓存、少任务栈。[smsf_caps.h](firmware/main/smsf_caps.h) 把"有 PSRAM/无 PSRAM"翻译成一组容量宏，各模块只引用宏，不再自己判断芯片。
+能共用的代码全部共用，差异用 Kconfig（[main/Kconfig](firmware/main/Kconfig)）收口。缓存容量、UART 与响应缓冲、每个任务的栈、各类内存门限都放在 Kconfig 的 "RAM budgets" 子菜单里，按 target 给不同默认值：有 PSRAM 的板子取大值，只有内部 RAM 的板子取小值。[smsf_caps.h](firmware/main/smsf_caps.h) 只负责把这些值搬成宏（host 测试没有 sdkconfig 时回落到 PSRAM 板的一组数值），各模块引用宏、不再自己判断芯片。想给某块板调预算就改 `menuconfig` 或对应 target 的默认值，不用碰业务代码；改了 `sdkconfig.defaults*` 之后要删掉 `sdkconfig`/`sdkconfig.c3` 重新生成才生效。
 
 | 项目 | ESP32‑S3 板 | ESP32‑C3 板 |
 | --- | --- | --- |
