@@ -109,11 +109,13 @@ menu "SMS Forward"
         int "Modem worker task stack (bytes)"
         range 4096 65536
         default 24576 if IDF_TARGET_ESP32S3
-        default 8192 if IDF_TARGET_ESP32C3
+        default 10240 if IDF_TARGET_ESP32C3
         default 16384
         help
-            Stack of the task that owns both modems' AT command flow. The
-            ESP32-C3 build trades some headroom for internal RAM.
+            Stack of the task that owns both modems' AT command flow. This task
+            also posts forwards to Feishu, so it needs room for one TLS
+            handshake; the ESP32-C3 build still trades 8 KB against the S3 value
+            but 8 KB left only 728 bytes of margin on a forwarded reply.
 
     config SMSF_FEISHU_WS
     bool "Keep a Feishu websocket connection for remote commands"

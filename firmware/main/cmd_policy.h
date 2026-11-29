@@ -22,7 +22,10 @@ static inline bool cmd_policy_dial_number(const char *raw, char *dial, size_t di
         digits[n++] = *p++;
     }
     digits[n] = '\0';
-    if (*p || n < 7 || n > 15) return false;
+    /* Service short codes are legitimate SMS targets: banks answer 95533 and
+     * carriers answer 10086/10010. Anything below five digits is not a
+     * dialable SMS destination in mainland China. */
+    if (*p || n < 5 || n > 15) return false;
     if (n == 11 && !international) {
         snprintf(dial, dial_len, "+86%s", digits);
         snprintf(display, display_len, "%s", digits);
