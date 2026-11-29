@@ -33,8 +33,9 @@ menu "SMS Forward"
         help
             Number of SMS events kept while the upstream link is down. Every
             slot costs roughly 8.6 KiB of RAM plus the same amount in the
-            "storage" FAT partition (the spool file is rewritten as a whole),
-            so the ESP32-C3 build with internal RAM only keeps a small window.
+            "storage" partition (the spool file is rewritten as a whole), and
+            the slots are only allocated once something is actually parked, so
+            the ESP32-C3 build with internal RAM only keeps a small window.
 
     config SMSF_SPOOL_TEXT_MAX
         int "Parked SMS text bytes per spool slot"
@@ -146,8 +147,8 @@ config SMSF_DEFER_WORKERS
             a board without PSRAM cannot spare next to the modem drivers, the
             Wi-Fi driver and the TLS session. With this enabled the firmware
             boots into "provisioning mode" (console plus BLE only), stores the
-            setup as soon as the credentials arrive and restarts into
-            forwarding mode, where Wi-Fi and Feishu own the whole heap.
+            setup as soon as the credentials arrive, reads it back, tears the
+            BLE stack down and starts the forwarding workers in the same boot.
             Disable it on boards with PSRAM, where everything runs at once.
 
 endmenu

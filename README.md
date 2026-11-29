@@ -270,16 +270,16 @@ python ../tools/pack_update.py build-c3
 | 应用分区 | 双 OTA，各 0x1E0000 | 双 OTA，各 0x1D0000 |
 | 断网缓存 | 256 条，正文 8448 字节 | 4 条，正文 1536 字节 |
 | 消息映射表（短信↔飞书） | 512 条 | 32 条 |
-| 已发短信去重日志 | 512 条 | 64 条 |
-| 飞书事件去重窗口 | 64 个 | 16 个 |
+| 已发短信去重日志 | 512 条 | 32 条 |
+| 飞书事件去重窗口 | 64 个 | 8 个 |
 | 彩信正文上限 | 2 MB | 96 KB |
-| TLS 接收缓冲 | 16 KB | 8 KB |
+| TLS 接收缓冲 | 16 KB | 4 KB |
 | 飞书连接方式 | 常驻 WebSocket 长连接，命令即时送达 | 默认同样走长连接（约 26 KB 常驻）；可关掉改用轮询，命令最多晚 15 秒 |
 | 配网时序 | 连上 Wi‑Fi 和飞书后关闭蓝牙 | 存下配置并回读校验后就地关蓝牙、起转发（不重启） |
-| 转发态空闲内部堆 | 约 150 KB | 约 42 KB |
+| 转发态空闲内部堆 | 约 150 KB | 约 62 KB |
 | 配网态空闲内部堆 | — | 约 55 KB |
 
-C3 也默认跑飞书长连接：一条常驻 WebSocket 连同它的事件任务要吃掉约 26 KB 常驻内部堆（连接建立瞬间约 39 KB），README 早先的 FAT 布局只剩 34 KB 空闲，放不下；换成 littlefs 之后转发态空闲约 104 KB，长连接就装得下了，实测开长连接后稳定在 70 KB 空闲、自开机最低 66 KB。所以两块板行为一致：命令即时回复、短信转发立刻发出。剩下的 70 KB 要留给一次 HTTPS 转发的 TLS 握手峰值（约 30 KB）和彩信下载，所以 C3 上仍不要同时再加大缓冲；把 `CONFIG_SMSF_FEISHU_WS` 关掉会回落到 `feishu_poll_task` 每 15 秒轮询机器人私聊（`SMSF_FEISHU_POLL_SECONDS`），命令最多晚一个轮询周期，飞书后台则要额外开通读取消息的权限（见第 3 节）。三处容易踩的坑，都是"这个任务会自己发 HTTPS"：飞书事件任务栈必须 8 KB（事件处理要就地跑 TLS 握手，4 KB 时真实命令一到就栈溢出重启）；管理页 httpd 任务栈也要 8 KB（页面加载时的 JSON 生成在同一个任务上跑）；断网缓存补发任务（spool）同样要 8 KB（补发就是一次 HTTPS，2.5 KB 只够把消息写进 flash，来电通知第一次补发就崩）。凡是新增"在这里发消息给飞书"的代码路径，先确认该任务的栈装得下一次 TLS 握手。
+C3 也默认跑飞书长连接：一条常驻 WebSocket 连同它的事件任务要吃掉约 26 KB 常驻内部堆（连接建立瞬间约 39 KB），README 早先的 FAT 布局（16 个文件槽）只剩 34 KB 空闲，放不下；换成 littlefs 之后转发态空闲约 104 KB，长连接就装得下了，实测开长连接后稳定在 62 KB 空闲、自开机最低 58 KB。所以两块板行为一致：命令即时回复、短信转发立刻发出。剩下的 70 KB 要留给一次 HTTPS 转发的 TLS 握手峰值（约 30 KB）和彩信下载，所以 C3 上仍不要同时再加大缓冲；把 `CONFIG_SMSF_FEISHU_WS` 关掉会回落到 `feishu_poll_task` 每 15 秒轮询机器人私聊（`SMSF_FEISHU_POLL_SECONDS`），命令最多晚一个轮询周期，飞书后台则要额外开通读取消息的权限（见第 3 节）。三处容易踩的坑，都是"这个任务会自己发 HTTPS"：飞书事件任务栈必须 8 KB（事件处理要就地跑 TLS 握手，4 KB 时真实命令一到就栈溢出重启）；管理页 httpd 任务栈也要 8 KB（页面加载时的 JSON 生成在同一个任务上跑）；断网缓存补发任务（spool）同样要 8 KB（补发就是一次 HTTPS，2.5 KB 只够把消息写进 flash，来电通知第一次补发就崩）。凡是新增"在这里发消息给飞书"的代码路径，先确认该任务的栈装得下一次 TLS 握手。
 
 C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DRAM）、只装常用根证书、网页预压缩成 gzip、任务栈按实测高水位收紧。修改这些数值后请重新实测 `info` 里的可用内存。
 
@@ -290,11 +290,11 @@ C3 上的内存要逐个部分抠：Wi‑Fi 的 IRAM 优化关掉（省 18 KB DR
 | 部分 | 占用 | 说明 |
 | --- | --- | --- |
 | `app_main` 入口可用内部堆 | 227.9 KB | 链接后静态占用 139.7 KB，其余是堆（含 RTC 段 8 KB，不能给 DMA） |
-| 挂载 `/data`（littlefs） | 1.7 KB | FAT 同样一份数据要 76.8 KB：16 个文件槽各 4 KB + 固定开销 |
+| 挂载 `/data`（littlefs） | 1.7 KB | FAT 挂 4 个文件槽要 29.2 KB（12 个槽时是 76.8 KB）：每槽一个 4 KB 扇区缓存，再加 FATFS 与磨损均衡的固定开销 |
 | 两个 ML307A 模组驱动 | 18.0 KB | 每个约 9 KB：UART 环形缓冲（接收 1536 / 发送 512）、rx 任务 3 KB 栈、事件队列与 AT 缓冲 |
 | USB 控制台 | 11.8 KB | 6 KB 任务栈 + 2×1 KB USB‑Serial/JTAG 缓冲，仅在 USB 主机接入时装 |
 | Wi‑Fi + lwIP + netif | 34.2 KB | 驱动静态接收缓冲 4 条、管理缓冲 6、动态缓冲 8，lwIP 任务 2.5 KB 栈，socket 与 TCP 窗口 |
-| 业务任务栈合计 | 约 57 KB | modem_sms 8 KB、spool 8 KB、console 8 KB、ring 3 KB、slot_status 4 KB、net 6 KB、health 3.5 KB、net_health 3.5 KB、concat 2 KB、sms_retry 2 KB、boot_ok 2 KB、两个模组 rx 各 3 KB；管理页 httpd 8 KB 只在 Wi‑Fi 有 IP 时创建 |
+| 业务任务栈合计 | 约 58 KB | modem_sms 8 KB、spool 8 KB、console 8 KB、ring 3 KB、slot_status 4 KB、net 6 KB、health 3.5 KB、net_health 3.5 KB、concat 2 KB、sms_retry 2 KB、boot_ok 2 KB、两个模组 rx 各 3 KB；管理页 httpd 8 KB 只在 Wi‑Fi 有 IP 时创建 |
 | 队列、信号量、索引、断网缓存 | 约 14 KB | 断网缓存只在真有积压时分配，空闲时不占 |
 | 飞书长连接（含事件任务） | 约 26 KB 常驻 | 关闭 `CONFIG_SMSF_FEISHU_WS` 即回落到轮询任务（8 KB 栈） |
 | **转发态空闲** | **约 62 KB** | 蓝牙不启动；`heap min` 实测 58 KB。关闭长连接可回到约 96 KB |

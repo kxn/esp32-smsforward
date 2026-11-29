@@ -229,8 +229,8 @@
 #endif
 
 /* Duplicate-suppression caches. Both are plain static arrays, so shrinking them
- * buys internal SRAM for the heap: the C3 keeps the last 64 journalled SMS and
- * the last 16 Feishu event ids, which is far more than the retry window needs. */
+ * buys internal SRAM for the heap: the C3 keeps the last 32 journalled SMS and
+ * the last 8 Feishu event ids, which is far more than the retry window needs. */
 #ifndef SMSF_SMS_SEEN_CAP
 #if defined(CONFIG_SMSF_SMS_SEEN_CAP)
 #define SMSF_SMS_SEEN_CAP CONFIG_SMSF_SMS_SEEN_CAP
